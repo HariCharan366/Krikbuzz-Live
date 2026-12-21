@@ -1,0 +1,76 @@
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  role: 'fan' | 'admin';
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
+const TOKEN_STORAGE_KEY = 'krikbuzz_token';
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  if (!res.ok) {
+    throw new ApiError(res.status, data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export const api = {
+  health: () => request<{ status: string }>('/api/health'),
+  signup: (payload: { email: string; password: string; name: string }) =>
+    request<AuthResponse>('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  login: (payload: { email: string; password: string }) =>
+    request<AuthResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  me: () => request<{ user: AuthUser }>('/api/auth/me'),
+  adminCheck: () => request<{ status: string; user: AuthUser }>('/api/auth/admin-check'),
+};
