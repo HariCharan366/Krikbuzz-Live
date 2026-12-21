@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DB_SCHEMA
+        value: public
+      - key: DB_SSL
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SEED_ADMIN_EMAIL
+        value: admin@krikbuzz.live
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
+      - key: SEED_FAN_EMAIL
+        value: fan@krikbuzz.live
+      - key: SEED_FAN_PASSWORD
+        sync: false
