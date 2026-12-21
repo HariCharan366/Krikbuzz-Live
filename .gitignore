@@ -1,0 +1,23 @@
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+web/node_modules/
+
+# Build outputs
+dist/
+web/dist/
+*.tsbuildinfo
+
+# Test & coverage artifacts
+coverage/
+.vitest/
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
