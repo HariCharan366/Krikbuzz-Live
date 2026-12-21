@@ -1,0 +1,61 @@
+import http from 'node:http';
+import { createApp } from './app.js';
+import { config } from './config.js';
+import { runMigrations } from './db/migrate.js';
+import { closePool, getPool } from './db/pool.js';
+import { seedDatabase } from './db/seed.js';
+import { attachWebSocketHub } from './ws/hub.js';
+
+async function ensureBootstrapped(): Promise<void> {
+  await runMigrations();
+
+  // Render Free Tier has no interactive shell; seed idempotently if empty on first boot
+  const pool = getPool();
+  const res = await pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
+  if (Number(res.rows[0]?.count ?? '0') === 0) {
+    await seedDatabase();
+    console.log('[boot] Seeded initial admin, fan, and demo match');
+  } else {
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq)
+       VALUES ('demo', 'Mumbai Mavericks vs Chennai Chargers', 'Mumbai Mavericks', 'Chennai Chargers', 'live', 1, 'script-01', 0)
+       ON CONFLICT (id) DO NOTHING`,
+    );
+  }
+}
+
+async function main(): Promise<void> {
+  await ensureBootstrapped();
+
+  const app = createApp();
+  const server = http.createServer(app);
+  const wsHub = attachWebSocketHub(server);
+
+  await new Promise<void>((resolve) => {
+    server.listen(config.port, () => {
+      console.log(`[server] Listening on port ${config.port} (${config.nodeEnv})`);
+      resolve();
+    });
+  });
+
+  let shuttingDown = false;
+  async function shutdown(signal: string): Promise<void> {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[server] ${signal} received, shutting down cleanly...`);
+
+    await wsHub.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closePool();
+    process.exit(0);
+  }
+
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+main().catch(async (err) => {
+  console.error('[boot] Fatal startup error:', err);
+  await closePool();
+  process.exit(1);
+});
