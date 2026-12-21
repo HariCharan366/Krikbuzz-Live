@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { computeMatchAdvisoryLockKeys } from '../src/db/advisoryLock.js';
 import { assertValidSchemaName, resolveDatabaseTarget } from '../src/db/testGuard.js';
 
 const PROD_URL = 'postgresql://postgres.proj1:secret@aws-0-ap-south-1.pooler.supabase.com:5432/postgres';
 const TEST_PROJECT_URL =
   'postgresql://postgres.testproj2:secret@aws-0-ap-south-1.pooler.supabase.com:5432/postgres';
 
-describe('testGuard — production database isolation', () => {
+describe('testGuard & advisory lock isolation', () => {
   it('refuses tests when TEST_DATABASE_URL is missing', () => {
     expect(() =>
       resolveDatabaseTarget({
@@ -64,5 +65,20 @@ describe('testGuard — production database isolation', () => {
 
   it('rejects invalid schema names to prevent SQL injection', () => {
     expect(() => assertValidSchemaName('krikbuzz_test; DROP TABLE users')).toThrow(/Invalid PostgreSQL schema/);
+  });
+
+  it('produces non-colliding database-wide advisory lock keys between live and test environments', () => {
+    const prodLock = computeMatchAdvisoryLockKeys('production', 'public', 'demo');
+    const devLock = computeMatchAdvisoryLockKeys('development', 'public', 'demo');
+    const testLock = computeMatchAdvisoryLockKeys('test', 'krikbuzz_test', 'demo');
+    const sameSchemaTestLock = computeMatchAdvisoryLockKeys('test', 'public', 'demo');
+    const otherMatchLock = computeMatchAdvisoryLockKeys('production', 'public', 'ipl-final');
+
+    expect(prodLock).toEqual(devLock);
+    expect(testLock.namespaceKey).not.toBe(prodLock.namespaceKey);
+    expect(sameSchemaTestLock.namespaceKey).not.toBe(prodLock.namespaceKey);
+    expect(otherMatchLock.resourceKey).not.toBe(prodLock.resourceKey);
+    expect(Number.isInteger(prodLock.namespaceKey)).toBe(true);
+    expect(Number.isInteger(prodLock.resourceKey)).toBe(true);
   });
 });

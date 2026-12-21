@@ -1,15 +1,47 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import express from 'express';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { requireAuth, requireRole, signToken } from '../src/middleware/auth.js';
 import { AppError, errorHandler } from '../src/middleware/error.js';
 import { createRateLimiter } from '../src/middleware/rateLimit.js';
+import { healthRouter } from '../src/routes/health.js';
+import * as poolModule from '../src/db/pool.js';
 import { attachWebSocketHub } from '../src/ws/hub.js';
 
-describe('auth middleware, validation status codes, rate limiter, and WS hub', () => {
+describe('auth middleware, validation status codes, health routes, rate limiter, and WS hub', () => {
+  beforeAll(() => {
+    if (!process.env.JWT_SECRET) {
+      process.env.JWT_SECRET = crypto.randomBytes(32).toString('hex');
+    }
+  });
+
+  it('keeps GET /api/health returning 200 ok even if DB fails, while GET /api/health/db returns 503', async () => {
+    const spy = vi.spyOn(poolModule, 'getPool').mockImplementation(() => {
+      return {
+        query: vi.fn().mockRejectedValue(new Error('DB connection refused')),
+      } as unknown as ReturnType<typeof poolModule.getPool>;
+    });
+
+    try {
+      const app = express();
+      app.use('/api', healthRouter);
+
+      const liveRes = await request(app).get('/api/health');
+      expect(liveRes.status).toBe(200);
+      expect(liveRes.body).toEqual({ status: 'ok' });
+
+      const dbRes = await request(app).get('/api/health/db');
+      expect(dbRes.status).toBe(503);
+      expect(dbRes.body.status).toBe('error');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('enforces 401 on missing/invalid bearer token and 403 on fan accessing admin route', async () => {
     const app = express();
     app.use(express.json());

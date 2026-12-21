@@ -7,11 +7,21 @@ import { closePool, getPool } from './pool.js';
 const BCRYPT_ROUNDS = 10;
 
 export async function seedDatabase(): Promise<void> {
+  const adminPassword = config.seed.adminPassword ?? process.env.SEED_ADMIN_PASSWORD;
+  const fanPassword = config.seed.fanPassword ?? process.env.SEED_FAN_PASSWORD;
+
+  if (!adminPassword || adminPassword.length < 8) {
+    throw new Error('SEED_ADMIN_PASSWORD must be set (min 8 chars) before seeding.');
+  }
+  if (!fanPassword || fanPassword.length < 8) {
+    throw new Error('SEED_FAN_PASSWORD must be set (min 8 chars) before seeding.');
+  }
+
   const pool = getPool();
 
   const [adminHash, fanHash] = await Promise.all([
-    bcrypt.hash(config.seed.adminPassword, BCRYPT_ROUNDS),
-    bcrypt.hash(config.seed.fanPassword, BCRYPT_ROUNDS),
+    bcrypt.hash(adminPassword, BCRYPT_ROUNDS),
+    bcrypt.hash(fanPassword, BCRYPT_ROUNDS),
   ]);
 
   await pool.query(

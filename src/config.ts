@@ -13,10 +13,10 @@ const envSchema = z.object({
   JWT_SECRET: z.string().optional(),
   JWT_EXPIRES_IN: z.string().default('7d'),
   SEED_ADMIN_EMAIL: z.string().email().default('admin@krikbuzz.live'),
-  SEED_ADMIN_PASSWORD: z.string().min(8).default('AdminPass123!'),
+  SEED_ADMIN_PASSWORD: z.string().optional(),
   SEED_ADMIN_NAME: z.string().min(1).default('Match Admin'),
   SEED_FAN_EMAIL: z.string().email().default('fan@krikbuzz.live'),
-  SEED_FAN_PASSWORD: z.string().min(8).default('FanPass123!'),
+  SEED_FAN_PASSWORD: z.string().optional(),
   SEED_FAN_NAME: z.string().min(1).default('Cricket Fan'),
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
   LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
@@ -27,19 +27,30 @@ export type AppConfig = ReturnType<typeof loadConfig>;
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const parsed = envSchema.parse(env);
 
+  const jwtSecret = parsed.JWT_SECRET?.trim() || undefined;
+  const adminPassword = parsed.SEED_ADMIN_PASSWORD || undefined;
+  const fanPassword = parsed.SEED_FAN_PASSWORD || undefined;
+
   if (parsed.NODE_ENV === 'production') {
-    if (!parsed.JWT_SECRET || parsed.JWT_SECRET.length < 32) {
-      throw new Error('JWT_SECRET must be set and at least 32 characters in production.');
+    if (!parsed.DATABASE_URL?.trim()) {
+      throw new Error('Refusing to start in production: DATABASE_URL must be set.');
     }
-    if (!parsed.DATABASE_URL) {
-      throw new Error('DATABASE_URL must be set in production.');
+    if (!jwtSecret || jwtSecret.length < 32) {
+      throw new Error(
+        'Refusing to start in production: JWT_SECRET must be set and at least 32 characters.',
+      );
+    }
+    if (!adminPassword || adminPassword.length < 8) {
+      throw new Error(
+        'Refusing to start in production: SEED_ADMIN_PASSWORD must be set and at least 8 characters.',
+      );
+    }
+    if (!fanPassword || fanPassword.length < 8) {
+      throw new Error(
+        'Refusing to start in production: SEED_FAN_PASSWORD must be set and at least 8 characters.',
+      );
     }
   }
-
-  const jwtSecret =
-    parsed.JWT_SECRET && parsed.JWT_SECRET.length >= 16
-      ? parsed.JWT_SECRET
-      : 'dev-only-insecure-jwt-secret-change-in-prod';
 
   return {
     nodeEnv: parsed.NODE_ENV,
@@ -54,10 +65,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     jwtExpiresIn: parsed.JWT_EXPIRES_IN,
     seed: {
       adminEmail: parsed.SEED_ADMIN_EMAIL.toLowerCase(),
-      adminPassword: parsed.SEED_ADMIN_PASSWORD,
+      adminPassword,
       adminName: parsed.SEED_ADMIN_NAME,
       fanEmail: parsed.SEED_FAN_EMAIL.toLowerCase(),
-      fanPassword: parsed.SEED_FAN_PASSWORD,
+      fanPassword,
       fanName: parsed.SEED_FAN_NAME,
     },
     loginRateLimitMax: parsed.LOGIN_RATE_LIMIT_MAX,

@@ -209,7 +209,8 @@ krikbuzz-live/
 ## 4. Contract, Simulator Leadership & Status Codes
 
 - **Required Endpoints:**
-  - `GET /api/health` → `{"status":"ok"}`
+  - `GET /api/health` → `{"status":"ok"}` (lightweight liveness check)
+  - `GET /api/health/db` → `{"status":"ok","db":"ok"}` (runs `SELECT 1`, returns `503` if database fails)
   - `POST /api/auth/signup` `{email, password, name}` → `201` `{"token","user"}` (ignores `role`, always `'fan'`)
   - `POST /api/auth/login` `{email, password}` → `200` `{"token","user"}` (rate-limited `429`)
   - `GET /api/matches`, `GET /api/matches/:id` (UI snapshot), `GET /api/matches/:id/balls?since=<seq>` → `{"balls":[...]}`
@@ -229,8 +230,9 @@ krikbuzz-live/
   - `422` — **Only** AI/blocklist chat moderation blocks
   - `429` — Rate limit exceeded (login or chat >5 msgs / 10 s)
 
-- **Dedicated Advisory Lock Leader:**
-  - `SimulatorController` opens **one dedicated `pg.Client`** (outside the query pool) and calls `SELECT pg_try_advisory_lock($1)`.
+- **Dedicated Advisory Lock Leader (Database-Wide Isolated):**
+  - `SimulatorController` opens **one dedicated `pg.Client`** (outside the query pool) and calls `SELECT pg_try_advisory_lock($1::int4, $2::int4)`.
+  - Because PostgreSQL advisory locks are **database-wide** (not per-schema), lock keys are deterministically derived from `(nodeEnv, schema)` + `matchId` (`src/db/advisoryLock.ts`), ensuring test suites on a separate schema inside the same Supabase Postgres DB can never contend with the live production simulator lock.
   - If lock fails (e.g., old Render instance still shutting down during redeploy), it logs and keeps retrying every `3 s` until acquired.
   - On dedicated connection `error` or `end`, it immediately stops the 2.5 s tick timer, clears leader status, and restarts the acquisition retry loop.
   - On `SIGTERM` / `SIGINT`, it stops the loop, unlocks, and closes the dedicated client cleanly for fast redeploy handoff.

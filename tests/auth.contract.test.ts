@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -12,8 +13,22 @@ import { attachWebSocketHub } from '../src/ws/hub.js';
 
 describe('Phase 1 Postgres contract tests (health, auth, RBAC, WS)', () => {
   const app = createApp();
+  let adminPassword: string;
+  let fanPassword: string;
 
   beforeAll(async () => {
+    if (!process.env.JWT_SECRET) {
+      process.env.JWT_SECRET = crypto.randomBytes(32).toString('hex');
+    }
+    if (!process.env.SEED_ADMIN_PASSWORD) {
+      process.env.SEED_ADMIN_PASSWORD = `Adm_${crypto.randomBytes(12).toString('hex')}`;
+    }
+    if (!process.env.SEED_FAN_PASSWORD) {
+      process.env.SEED_FAN_PASSWORD = `Fan_${crypto.randomBytes(12).toString('hex')}`;
+    }
+    adminPassword = config.seed.adminPassword ?? process.env.SEED_ADMIN_PASSWORD;
+    fanPassword = config.seed.fanPassword ?? process.env.SEED_FAN_PASSWORD;
+
     // getPool()/runMigrations() enforces testGuard and refuses to run against production DB
     await runMigrations();
   });
@@ -29,10 +44,14 @@ describe('Phase 1 Postgres contract tests (health, auth, RBAC, WS)', () => {
     await closePool();
   });
 
-  it('GET /api/health returns {"status":"ok"}', async () => {
+  it('GET /api/health returns {"status":"ok"} and GET /api/health/db verifies SELECT 1', async () => {
     const res = await request(app).get('/api/health');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'ok' });
+
+    const dbRes = await request(app).get('/api/health/db');
+    expect(dbRes.status).toBe(200);
+    expect(dbRes.body).toEqual({ status: 'ok', db: 'ok' });
   });
 
   it('POST /api/auth/signup always creates a fan and ignores role in body, returning 400 on invalid input', async () => {
@@ -68,7 +87,7 @@ describe('Phase 1 Postgres contract tests (health, auth, RBAC, WS)', () => {
 
     const fanLogin = await request(app).post('/api/auth/login').send({
       email: config.seed.fanEmail,
-      password: config.seed.fanPassword,
+      password: fanPassword,
     });
     expect(fanLogin.status).toBe(200);
     expect(fanLogin.body.user.role).toBe('fan');
@@ -80,7 +99,7 @@ describe('Phase 1 Postgres contract tests (health, auth, RBAC, WS)', () => {
 
     const adminLogin = await request(app).post('/api/auth/login').send({
       email: config.seed.adminEmail,
-      password: config.seed.adminPassword,
+      password: adminPassword,
     });
     expect(adminLogin.status).toBe(200);
     expect(adminLogin.body.user.role).toBe('admin');
@@ -101,7 +120,7 @@ describe('Phase 1 Postgres contract tests (health, auth, RBAC, WS)', () => {
     }
     const throttled = await request(app).post('/api/auth/login').send({
       email: config.seed.fanEmail,
-      password: config.seed.fanPassword,
+      password: fanPassword,
     });
     expect(throttled.status).toBe(429);
   });

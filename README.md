@@ -9,11 +9,10 @@ Real-time T20 cricket match centre with live ball-by-ball WebSocket updates, gap
 - **Tests:** Vitest + Supertest
 
 ## Setup
-1. Copy `.env.example` to `.env` and fill in `DATABASE_URL` (Supavisor Session Mode port `5432`), `TEST_DATABASE_URL`, and `JWT_SECRET`.
+1. Copy `.env.example` to `.env` and fill in `DATABASE_URL` (Supavisor Session Mode port `5432`), `TEST_DATABASE_URL`, `JWT_SECRET` (≥32 chars), `SEED_ADMIN_PASSWORD` (≥8 chars), and `SEED_FAN_PASSWORD` (≥8 chars). There are no default secret or password fallbacks in code.
 2. Install dependencies:
    ```bash
    npm install
-   npm --prefix web install
    ```
 3. Run database migrations & seed test logins:
    ```bash
@@ -30,17 +29,15 @@ Real-time T20 cricket match centre with live ball-by-ball WebSocket updates, gap
    npm start
    ```
 
-## Test Logins (Seeded)
-| Role | Email | Password |
+## Test Logins (Seeded from Environment)
+| Role | Default Email (`SEED_*_EMAIL`) | Password Env Var |
 | :--- | :--- | :--- |
-| `admin` | `admin@krikbuzz.live` | `AdminPass123!` |
-| `fan` | `fan@krikbuzz.live` | `FanPass123!` |
-
-*(Configured via `SEED_*` environment variables in `.env`.)*
+| `admin` | `admin@krikbuzz.live` | `SEED_ADMIN_PASSWORD` |
+| `fan` | `fan@krikbuzz.live` | `SEED_FAN_PASSWORD` |
 
 ## Feature Status (Honest)
-- **Phase 1 (Current):** Repo scaffold, `.gitignore`/`.env.example`, Postgres schema/migration/seed, `testGuard` isolation, `GET /api/health`, `POST /api/auth/signup` (enforces `fan` role), `POST /api/auth/login` (bcrypt, JWT, rate-limit `429`), RBAC middleware (`401`/`403`), `/ws` ping/pong heartbeat proof, and mobile-first Login/Health UI served by Express.
+- **Phase 1 (Current):** Repo scaffold, `.gitignore`/`.env.example`, Postgres schema/migration/seed, `testGuard` + database-wide advisory lock key isolation, strict fail-fast production secret/password validation, `GET /api/health` + `GET /api/health/db`, `POST /api/auth/signup` (enforces `fan` role), `POST /api/auth/login` (bcrypt, JWT, rate-limit `429`), RBAC middleware (`401`/`403`), `/ws` ping/pong heartbeat proof, and mobile-first Login/Health UI served by Express.
 - **Phases 2–7:** Pending (Scoring engine, simulator, WS replay, predictions, chat/moderation, AI commentary/Ask, load test, stretch goals).
 
 ## AI Usage Log
-- **Phase 1:** Used AI pair programming (Antigravity / Gemini) to design `PLAN.md`, verify current 2026 Supabase/Render/Gemini/Groq limits against primary docs, scaffold the TypeScript Express 5 + React/Vite/Tailwind v4 project, implement Postgres schema/migrations/seed, test-DB isolation guard, JWT/bcrypt auth routes with rate limiting, and Day-1 WebSocket heartbeat verification. All code reviewed, typed, built, and tested locally.
+- **Phase 1:** Used AI pair programming (Antigravity / Gemini) to design `PLAN.md`, verify current 2026 Supabase/Render/Gemini/Groq limits against primary docs, scaffold the TypeScript Express 5 + React/Vite/Tailwind v4 project, implement Postgres schema/migrations/seed, test-DB & advisory-lock namespace isolation, strict secret validation, `GET /api/health` + `GET /api/health/db`, JWT/bcrypt auth routes with rate limiting, and Day-1 WebSocket heartbeat verification. All code reviewed, typed, built, and tested locally.

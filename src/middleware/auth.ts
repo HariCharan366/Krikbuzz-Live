@@ -27,6 +27,14 @@ interface JwtPayload {
   role: UserRole;
 }
 
+function getJwtSecret(): string {
+  const secret = config.jwtSecret ?? process.env.JWT_SECRET?.trim();
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured.');
+  }
+  return secret;
+}
+
 export function signToken(user: AuthUser): string {
   const payload: JwtPayload = {
     sub: String(user.id),
@@ -34,13 +42,13 @@ export function signToken(user: AuthUser): string {
     name: user.name,
     role: user.role,
   };
-  return jwt.sign(payload, config.jwtSecret, {
+  return jwt.sign(payload, getJwtSecret(), {
     expiresIn: config.jwtExpiresIn as jwt.SignOptions['expiresIn'],
   });
 }
 
 export function verifyToken(token: string): AuthUser {
-  const decoded = jwt.verify(token, config.jwtSecret) as JwtPayload;
+  const decoded = jwt.verify(token, getJwtSecret()) as JwtPayload;
   const id = Number(decoded.sub);
   if (!Number.isInteger(id) || id <= 0 || (decoded.role !== 'fan' && decoded.role !== 'admin')) {
     throw new AppError(401, 'Invalid token payload');
