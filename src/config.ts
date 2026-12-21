@@ -1,0 +1,68 @@
+import 'dotenv/config';
+import { z } from 'zod';
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  TRUST_PROXY: z.coerce.number().int().min(0).default(1),
+  DATABASE_URL: z.string().optional(),
+  DB_SCHEMA: z.string().default('public'),
+  DB_SSL: z.string().optional(),
+  TEST_DATABASE_URL: z.string().optional(),
+  TEST_DB_SCHEMA: z.string().default('krikbuzz_test'),
+  JWT_SECRET: z.string().optional(),
+  JWT_EXPIRES_IN: z.string().default('7d'),
+  SEED_ADMIN_EMAIL: z.string().email().default('admin@krikbuzz.live'),
+  SEED_ADMIN_PASSWORD: z.string().min(8).default('AdminPass123!'),
+  SEED_ADMIN_NAME: z.string().min(1).default('Match Admin'),
+  SEED_FAN_EMAIL: z.string().email().default('fan@krikbuzz.live'),
+  SEED_FAN_PASSWORD: z.string().min(8).default('FanPass123!'),
+  SEED_FAN_NAME: z.string().min(1).default('Cricket Fan'),
+  LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
+  LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
+});
+
+export type AppConfig = ReturnType<typeof loadConfig>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
+  const parsed = envSchema.parse(env);
+
+  if (parsed.NODE_ENV === 'production') {
+    if (!parsed.JWT_SECRET || parsed.JWT_SECRET.length < 32) {
+      throw new Error('JWT_SECRET must be set and at least 32 characters in production.');
+    }
+    if (!parsed.DATABASE_URL) {
+      throw new Error('DATABASE_URL must be set in production.');
+    }
+  }
+
+  const jwtSecret =
+    parsed.JWT_SECRET && parsed.JWT_SECRET.length >= 16
+      ? parsed.JWT_SECRET
+      : 'dev-only-insecure-jwt-secret-change-in-prod';
+
+  return {
+    nodeEnv: parsed.NODE_ENV,
+    port: parsed.PORT,
+    trustProxy: parsed.TRUST_PROXY,
+    databaseUrl: parsed.DATABASE_URL,
+    dbSchema: parsed.DB_SCHEMA,
+    dbSsl: parsed.DB_SSL,
+    testDatabaseUrl: parsed.TEST_DATABASE_URL,
+    testDbSchema: parsed.TEST_DB_SCHEMA,
+    jwtSecret,
+    jwtExpiresIn: parsed.JWT_EXPIRES_IN,
+    seed: {
+      adminEmail: parsed.SEED_ADMIN_EMAIL.toLowerCase(),
+      adminPassword: parsed.SEED_ADMIN_PASSWORD,
+      adminName: parsed.SEED_ADMIN_NAME,
+      fanEmail: parsed.SEED_FAN_EMAIL.toLowerCase(),
+      fanPassword: parsed.SEED_FAN_PASSWORD,
+      fanName: parsed.SEED_FAN_NAME,
+    },
+    loginRateLimitMax: parsed.LOGIN_RATE_LIMIT_MAX,
+    loginRateLimitWindowMs: parsed.LOGIN_RATE_LIMIT_WINDOW_MS,
+  };
+}
+
+export const config = loadConfig();
