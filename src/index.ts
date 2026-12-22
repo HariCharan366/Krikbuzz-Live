@@ -32,8 +32,11 @@ async function main(): Promise<void> {
   const server = http.createServer(app);
   const wsHub = attachWebSocketHub(server);
 
-  defaultSimulator.onBallPersisted((ball) => {
+  defaultSimulator.onBallPersisted((ball, _scoreboard, leaderboardUpdated) => {
     wsHub.broadcastBall(ball);
+    if (leaderboardUpdated) {
+      wsHub.broadcastToMatch(ball.matchId, { type: 'leaderboard', matchId: ball.matchId });
+    }
   });
 
   await new Promise<void>((resolve) => {

@@ -8,6 +8,7 @@ import {
 } from '../db/advisoryLock.js';
 import { createDedicatedClient, getDatabaseTarget, getPool } from '../db/pool.js';
 import { AppError } from '../middleware/error.js';
+import { settleCompletedOvers } from './predictions.js';
 import { deriveMatchScoreboard, toBallRecord } from './scoring.js';
 import { getScriptById, pickRandomScriptId } from './scripts.js';
 import type { BallRecord, MatchScoreboard } from './types.js';
@@ -18,7 +19,11 @@ export const DEFAULT_LOCK_RETRY_MS = 3_000;
 export const DEFAULT_PRUNE_INTERVAL_MS = 5 * 60_000;
 export const DEMO_RETENTION_HOURS = 6;
 
-export type BallPersistedListener = (ball: BallRecord, scoreboard: MatchScoreboard) => void | Promise<void>;
+export type BallPersistedListener = (
+  ball: BallRecord,
+  scoreboard: MatchScoreboard,
+  leaderboardUpdated: boolean,
+) => void | Promise<void>;
 
 export interface DbBallRow {
   seq: number;
@@ -510,11 +515,12 @@ export class MatchSimulator {
         cycleBallsAfter,
       );
 
+      const leaderboardUpdated = await settleCompletedOvers(matchId, latestScoreboard);
       persistedBalls.push(insertedBall);
 
       for (const listener of this.listeners) {
         try {
-          await listener(insertedBall, latestScoreboard);
+          await listener(insertedBall, latestScoreboard, leaderboardUpdated);
         } catch (err) {
           console.error('[simulator] Listener error after persist:', err);
         }

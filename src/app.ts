@@ -7,6 +7,7 @@ import { errorHandler } from './middleware/error.js';
 import { authRouter } from './routes/auth.js';
 import { healthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { predictionsRouter } from './routes/predictions.js';
 
 export function createApp(simulator: MatchSimulator = defaultSimulator) {
   const app = express();
@@ -17,6 +18,7 @@ export function createApp(simulator: MatchSimulator = defaultSimulator) {
   app.use('/api', healthRouter);
   app.use('/api', authRouter);
   app.use('/api', createMatchesRouter(simulator));
+  app.use('/api', predictionsRouter);
 
   // Ensure unknown API routes always return JSON 404 instead of SPA HTML
   app.use('/api', (_req, res) => {
