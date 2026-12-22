@@ -6,7 +6,100 @@
   }
 
   :focus-visible {
-    outline: 2px solid #34d399;
+    outline: 2px solid #10b981;
     outline-offset: 2px;
+  }
+}
+
+/* Light theme overrides maintaining WCAG AA contrast across all match centre panels */
+html.theme-light,
+html.theme-light body {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+html.theme-light .kb-app-shell {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html.theme-light [class*="bg-slate-950"] {
+  background-color: #f1f5f9 !important;
+}
+
+html.theme-light [class*="bg-slate-900"] {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+html.theme-light [class*="bg-slate-800"] {
+  background-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+html.theme-light [class*="border-slate-800"],
+html.theme-light [class*="border-slate-700"] {
+  border-color: #cbd5e1 !important;
+}
+
+html.theme-light .text-white {
+  color: #0f172a !important;
+}
+
+html.theme-light .text-slate-100,
+html.theme-light .text-slate-200 {
+  color: #1e293b !important;
+}
+
+html.theme-light .text-slate-300,
+html.theme-light .text-slate-400 {
+  color: #475569 !important;
+}
+
+html.theme-light .text-emerald-300,
+html.theme-light .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html.theme-light .text-emerald-200 {
+  color: #065f46 !important;
+}
+
+html.theme-light .text-amber-200,
+html.theme-light .text-amber-300 {
+  color: #b45309 !important;
+}
+
+html.theme-light .text-rose-200,
+html.theme-light .text-rose-300 {
+  color: #be123c !important;
+}
+
+html.theme-light [class*="bg-emerald-950"] {
+  background-color: #ecfdf5 !important;
+  border-color: #6ee7b7 !important;
+}
+
+html.theme-light [class*="bg-amber-950"] {
+  background-color: #fffbeb !important;
+  border-color: #fcd34d !important;
+}
+
+html.theme-light [class*="bg-rose-950"] {
+  background-color: #fff1f2 !important;
+  border-color: #fda4af !important;
+}
+
+html.theme-light ::placeholder {
+  color: #475569 !important;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-moment-banner,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+    transition: none !important;
   }
 }

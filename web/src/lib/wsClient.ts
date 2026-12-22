@@ -1,4 +1,4 @@
-import type { InningsSummary } from './api';
+import type { InningsSummary, ReactionCounts } from './api';
 import type { BallRecord } from './scoring';
 
 export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'error';
@@ -10,6 +10,7 @@ export type WsServerMessage =
   | { type: 'chat'; message: { id: number; matchId: string; userId: number; userName: string; text: string; createdAt: string } }
   | { type: 'leaderboard'; matchId: string }
   | { type: 'innings_summary'; summary: InningsSummary }
+  | { type: 'reaction'; matchId: string; seq: number; counts: ReactionCounts }
   | { type: 'error'; error: string };
 
 export interface MatchWsClientOptions {

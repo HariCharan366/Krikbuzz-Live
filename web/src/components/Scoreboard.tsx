@@ -1,12 +1,25 @@
-import type { MatchScoreboard } from '../lib/scoring';
+import { formatBallOutcomeToken, type BallRecord, type MatchScoreboard } from '../lib/scoring';
 import type { WsConnectionState } from '../lib/wsClient';
+
+export interface LiveFlashMoment {
+  seq: number;
+  kind: 'four' | 'six' | 'wicket';
+  text: string;
+}
 
 interface ScoreboardProps {
   scoreboard: MatchScoreboard;
   wsState: WsConnectionState;
+  recentBalls?: BallRecord[];
+  flashMoment?: LiveFlashMoment | null;
 }
 
-export function Scoreboard({ scoreboard, wsState }: ScoreboardProps) {
+export function Scoreboard({
+  scoreboard,
+  wsState,
+  recentBalls = [],
+  flashMoment = null,
+}: ScoreboardProps) {
   const activeInn =
     scoreboard.currentInnings === 2 && scoreboard.innings2
       ? scoreboard.innings2
@@ -63,6 +76,19 @@ export function Scoreboard({ scoreboard, wsState }: ScoreboardProps) {
           className="mt-2 rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 text-xs text-amber-200"
         >
           Reconnecting to live feed... missed balls will replay automatically without gaps.
+        </div>
+      )}
+
+      {flashMoment && (
+        <div
+          role="status"
+          className={`kb-moment-banner mt-2 rounded-lg border px-3 py-1.5 text-xs font-bold motion-safe:animate-pulse ${
+            flashMoment.kind === 'wicket'
+              ? 'border-rose-500/50 bg-rose-950/60 text-rose-200'
+              : 'border-emerald-500/50 bg-emerald-950/60 text-emerald-200'
+          }`}
+        >
+          {flashMoment.text}
         </div>
       )}
 
@@ -174,6 +200,30 @@ export function Scoreboard({ scoreboard, wsState }: ScoreboardProps) {
           )}
         </div>
       </div>
+
+      {recentBalls.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-800 pt-2.5 text-[11px]">
+          <span className="font-semibold uppercase tracking-wider text-slate-400">Last 6:</span>
+          {recentBalls.slice(-6).map((ball) => {
+            const tok = formatBallOutcomeToken(ball);
+            return (
+              <span
+                key={`last6-${ball.seq}`}
+                title={`Inn ${ball.innings} Over ${ball.over}.${ball.deliveryInOver}`}
+                className={`rounded-md px-1.5 py-0.5 font-bold tabular-nums ${
+                  ball.isWicket
+                    ? 'bg-rose-500/25 text-rose-200'
+                    : ball.runsOffBat === 4 || ball.runsOffBat === 6
+                      ? 'bg-emerald-500/25 text-emerald-200'
+                      : 'bg-slate-800 text-slate-200'
+                }`}
+              >
+                {tok}
+              </span>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

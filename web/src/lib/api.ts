@@ -27,7 +27,23 @@ export interface LeaderboardEntry {
   totalPoints: number;
   predictionsCount: number;
   exactHits: number;
+  accuracyPct: number;
+  currentStreak: number;
 }
+
+export interface FanOfTheOver {
+  userId: number;
+  name: string;
+  cycle: number;
+  innings: 1 | 2;
+  over: number;
+  bucket: PredictionBucket;
+  points: number;
+}
+
+export type ReactionKey = 'fire' | 'clap' | 'shock' | 'six';
+
+export type ReactionCounts = Record<ReactionKey, number>;
 
 export interface ChatMessageRecord {
   id: number;
@@ -163,8 +179,20 @@ export const api = {
       },
     ),
   leaderboard: (matchId: string) =>
-    request<{ leaderboard: LeaderboardEntry[] }>(
+    request<{ leaderboard: LeaderboardEntry[]; fanOfTheOver?: FanOfTheOver | null }>(
       `/api/matches/${encodeURIComponent(matchId)}/leaderboard`,
+    ),
+  reactions: (matchId: string) =>
+    request<{ reactions: Record<string, ReactionCounts> }>(
+      `/api/matches/${encodeURIComponent(matchId)}/reactions`,
+    ),
+  toggleReaction: (matchId: string, seq: number, emoji: ReactionKey) =>
+    request<{ seq: number; counts: ReactionCounts; toggled: 'added' | 'removed' }>(
+      `/api/matches/${encodeURIComponent(matchId)}/reactions`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ seq, emoji }),
+      },
     ),
   chatHistory: (matchId: string) =>
     request<{ messages: ChatMessageRecord[] }>(

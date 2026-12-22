@@ -1,10 +1,26 @@
+import type { ReactionCounts, ReactionKey } from '../lib/api';
 import { formatBallOutcomeToken, type BallRecord } from '../lib/scoring';
 
 interface BallFeedProps {
   balls: BallRecord[];
+  reactions?: Record<string, ReactionCounts>;
+  canReact?: boolean;
+  onReact?: (seq: number, emoji: ReactionKey) => void;
 }
 
-export function BallFeed({ balls }: BallFeedProps) {
+const REACTION_BUTTONS: Array<{ key: ReactionKey; symbol: string; label: string }> = [
+  { key: 'fire', symbol: '🔥', label: 'Fire' },
+  { key: 'clap', symbol: '👏', label: 'Applause' },
+  { key: 'shock', symbol: '😱', label: 'Shocked' },
+  { key: 'six', symbol: '🏏', label: 'Shot' },
+];
+
+export function BallFeed({
+  balls,
+  reactions = {},
+  canReact = false,
+  onReact,
+}: BallFeedProps) {
   const ordered = [...balls].sort((a, b) => b.seq - a.seq);
 
   if (ordered.length === 0) {
@@ -24,6 +40,8 @@ export function BallFeed({ balls }: BallFeedProps) {
           : ball.runsOffBat === 4 || ball.runsOffBat === 6
             ? 'bg-emerald-500/25 text-emerald-200 border-emerald-500/40'
             : 'bg-slate-800 text-slate-200 border-slate-700';
+
+        const ballReactions = reactions[String(ball.seq)];
 
         return (
           <li
@@ -49,6 +67,26 @@ export function BallFeed({ balls }: BallFeedProps) {
                 </p>
                 {ball.commentary && (
                   <p className="mt-1 text-xs text-emerald-200/90">{ball.commentary}</p>
+                )}
+
+                {onReact && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {REACTION_BUTTONS.map((btn) => {
+                      const count = ballReactions?.[btn.key] ?? 0;
+                      return (
+                        <button
+                          key={btn.key}
+                          type="button"
+                          onClick={() => onReact(ball.seq, btn.key)}
+                          aria-label={`${btn.label} reaction on ball seq ${ball.seq}${canReact ? '' : ' (sign in required)'}`}
+                          className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 hover:border-emerald-400 hover:text-white"
+                        >
+                          <span aria-hidden="true">{btn.symbol}</span>
+                          {count > 0 && <span className="tabular-nums">{count}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>

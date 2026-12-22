@@ -11,9 +11,25 @@ export function App() {
   const [bootLoading, setBootLoading] = useState(true);
   const [screen, setScreen] = useState<Screen>('live');
   const [activeMatchId, setActiveMatchId] = useState('demo');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('krikbuzz_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   );
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('theme-light', theme === 'light');
+    try {
+      localStorage.setItem('krikbuzz_theme', theme);
+    } catch {
+      // Ignore restricted storage
+    }
+  }, [theme]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -53,7 +69,7 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-slate-950 px-3 py-4 text-slate-100 sm:px-6">
+    <div className="kb-app-shell min-h-screen overflow-x-hidden bg-slate-950 px-3 py-4 text-slate-100 sm:px-6">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-emerald-500 focus:px-3 focus:py-2 focus:text-xs focus:font-bold focus:text-slate-950"
@@ -70,6 +86,15 @@ export function App() {
           </div>
 
           <nav aria-label="Main navigation" className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-pressed={theme === 'light'}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-semibold text-slate-200 hover:border-emerald-400"
+            >
+              {theme === 'dark' ? 'Light' : 'Dark'}
+            </button>
             <button
               type="button"
               onClick={() => setScreen('live')}

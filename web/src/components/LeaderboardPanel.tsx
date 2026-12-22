@@ -1,7 +1,8 @@
-import type { LeaderboardEntry } from '../lib/api';
+import type { FanOfTheOver, LeaderboardEntry } from '../lib/api';
 
 interface LeaderboardPanelProps {
   entries: LeaderboardEntry[];
+  fanOfTheOver?: FanOfTheOver | null;
   loading: boolean;
   error: string | null;
   currentUserId?: number;
@@ -10,6 +11,7 @@ interface LeaderboardPanelProps {
 
 export function LeaderboardPanel({
   entries,
+  fanOfTheOver = null,
   loading,
   error,
   currentUserId,
@@ -31,6 +33,23 @@ export function LeaderboardPanel({
         </button>
       </div>
 
+      {fanOfTheOver && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs">
+          <div>
+            <span className="font-bold uppercase tracking-wider text-amber-300">
+              ★ Fan of the Over
+            </span>
+            <p className="mt-0.5 text-slate-100">
+              <strong>{fanOfTheOver.name}</strong> · Inn {fanOfTheOver.innings} Ov{' '}
+              {fanOfTheOver.over} ({fanOfTheOver.bucket})
+            </p>
+          </div>
+          <span className="rounded-md bg-amber-500/20 px-2 py-0.5 font-bold text-amber-200 tabular-nums">
+            +{fanOfTheOver.points} pts
+          </span>
+        </div>
+      )}
+
       {loading ? (
         <div className="h-24 animate-pulse rounded-lg bg-slate-800/60" />
       ) : error ? (
@@ -48,8 +67,8 @@ export function LeaderboardPanel({
               <tr className="border-b border-slate-800 text-slate-400">
                 <th className="py-2 pr-2 font-medium">#</th>
                 <th className="py-2 pr-2 font-medium">Fan</th>
-                <th className="py-2 pr-2 text-right font-medium">Exact</th>
-                <th className="py-2 pr-2 text-right font-medium">Plays</th>
+                <th className="py-2 pr-2 text-right font-medium">Streak</th>
+                <th className="py-2 pr-2 text-right font-medium">Acc</th>
                 <th className="py-2 text-right font-medium">Pts</th>
               </tr>
             </thead>
@@ -62,11 +81,13 @@ export function LeaderboardPanel({
                     className={isMe ? 'bg-emerald-500/10 text-emerald-200' : 'text-slate-200'}
                   >
                     <td className="py-2 pr-2 font-bold tabular-nums">{entry.rank}</td>
-                    <td className="max-w-[140px] truncate py-2 pr-2 font-medium">
+                    <td className="max-w-[115px] truncate py-2 pr-2 font-medium">
                       {entry.name} {isMe && '(You)'}
                     </td>
-                    <td className="py-2 pr-2 text-right tabular-nums">{entry.exactHits}</td>
-                    <td className="py-2 pr-2 text-right tabular-nums">{entry.predictionsCount}</td>
+                    <td className="py-2 pr-2 text-right tabular-nums">
+                      {entry.currentStreak > 0 ? `🔥${entry.currentStreak}` : '0'}
+                    </td>
+                    <td className="py-2 pr-2 text-right tabular-nums">{entry.accuracyPct}%</td>
                     <td className="py-2 text-right font-bold text-white tabular-nums">
                       {entry.totalPoints}
                     </td>

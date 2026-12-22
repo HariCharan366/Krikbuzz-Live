@@ -4,22 +4,27 @@ import { BallFeed } from '../components/BallFeed';
 import { ChatPanel } from '../components/ChatPanel';
 import { InningsSummaryCard } from '../components/InningsSummaryCard';
 import { LeaderboardPanel } from '../components/LeaderboardPanel';
+import { MatchInsightsPanel } from '../components/MatchInsightsPanel';
 import { PredictionPanel } from '../components/PredictionPanel';
-import { Scoreboard } from '../components/Scoreboard';
+import { Scoreboard, type LiveFlashMoment } from '../components/Scoreboard';
+import { ScorecardPanel } from '../components/ScorecardPanel';
 import {
   api,
   ApiError,
   type AuthUser,
   type ChatMessageRecord,
+  type FanOfTheOver,
   type InningsSummary,
   type LeaderboardEntry,
   type MatchDetailResponse,
   type PredictionRecord,
+  type ReactionCounts,
+  type ReactionKey,
 } from '../lib/api';
-import { deriveMatchScoreboard, type BallRecord } from '../lib/scoring';
+import { computeMatchInsights, deriveMatchScoreboard, type BallRecord } from '../lib/scoring';
 import { createMatchWsClient, type WsConnectionState } from '../lib/wsClient';
 
-type MatchTab = 'feed' | 'predict' | 'leaderboard' | 'chat' | 'ask';
+type MatchTab = 'feed' | 'scorecard' | 'insights' | 'predict' | 'leaderboard' | 'chat' | 'ask';
 
 interface MatchCentrePageProps {
   matchId: string;
@@ -41,6 +46,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const [predLoading, setPredLoading] = useState(false);
 
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [fanOfTheOver, setFanOfTheOver] = useState<FanOfTheOver | null>(null);
   const [lbLoading, setLbLoading] = useState(true);
   const [lbError, setLbError] = useState<string | null>(null);
 
@@ -51,6 +57,15 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
   const [summaries, setSummaries] = useState<InningsSummary[]>([]);
+  const [reactions, setReactions] = useState<Record<string, ReactionCounts>>({});
+  const [reactionStatus, setReactionStatus] = useState<string | null>(null);
+  const [flashMoment, setFlashMoment] = useState<LiveFlashMoment | null>(null);
+  const [catchUp, setCatchUp] = useState<{
+    count: number;
+    runs: number;
+    wickets: number;
+    boundaries: number;
+  } | null>(null);
   const [wicketAlerts, setWicketAlerts] = useState(false);
   const [notifyStatus, setNotifyStatus] = useState<string | null>(null);
 
@@ -58,6 +73,10 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const wicketAlertsRef = useRef(false);
   wicketAlertsRef.current = wicketAlerts;
   const wsReadyForAlertsRef = useRef(false);
+  const maxBallSeqRef = useRef(0);
+  const disconnectBaselineSeqRef = useRef<number | null>(null);
+  const replayedDuringReconnectRef = useRef<BallRecord[]>([]);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadLeaderboard = useCallback(async () => {
     setLbLoading(true);
@@ -65,6 +84,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     try {
       const res = await api.leaderboard(matchId);
       setLeaderboard(res.leaderboard);
+      setFanOfTheOver(res.fanOfTheOver ?? null);
     } catch (err) {
       setLbError(err instanceof ApiError ? err.message : 'Unable to load leaderboard');
     } finally {
@@ -131,6 +151,13 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         setLoading(false);
         wsReadyForAlertsRef.current = false;
 
+        void api
+          .reactions(matchId)
+          .then((res) => {
+            if (!cancelled) setReactions(res.reactions);
+          })
+          .catch(() => {});
+
         if (detail.scoreboard.innings1.isComplete || detail.scoreboard.innings2?.isComplete) {
           void api
             .matchSummary(matchId)
@@ -144,6 +171,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
 
         const maxLoadedSeq =
           detail.balls.length > 0 ? detail.balls[detail.balls.length - 1].seq : 0;
+        maxBallSeqRef.current = maxLoadedSeq;
 
         wsClientRef.current?.close();
         wsClientRef.current = createMatchWsClient({
@@ -152,6 +180,10 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
           onStateChange: (state) => {
             if (!cancelled) {
               setWsState(state);
+              if (state === 'reconnecting' && disconnectBaselineSeqRef.current === null) {
+                disconnectBaselineSeqRef.current = maxBallSeqRef.current;
+                replayedDuringReconnectRef.current = [];
+              }
               if (state !== 'connected') {
                 wsReadyForAlertsRef.current = false;
               }
@@ -161,6 +193,19 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
             if (cancelled) return;
             if (msg.type === 'connected') {
               wsReadyForAlertsRef.current = true;
+              if (disconnectBaselineSeqRef.current !== null) {
+                const missed = replayedDuringReconnectRef.current;
+                if (missed.length > 0) {
+                  const runs = missed.reduce((s, b) => s + b.totalRunsOnBall, 0);
+                  const wickets = missed.filter((b) => b.isWicket).length;
+                  const boundaries = missed.filter(
+                    (b) => b.runsOffBat === 4 || b.runsOffBat === 6,
+                  ).length;
+                  setCatchUp({ count: missed.length, runs, wickets, boundaries });
+                }
+                disconnectBaselineSeqRef.current = null;
+                replayedDuringReconnectRef.current = [];
+              }
               return;
             }
             if (msg.type === 'ball') {
@@ -188,6 +233,37 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 createdAt: msg.createdAt,
               };
 
+              if (incoming.seq > maxBallSeqRef.current) {
+                maxBallSeqRef.current = incoming.seq;
+              }
+              if (
+                disconnectBaselineSeqRef.current !== null &&
+                incoming.seq > disconnectBaselineSeqRef.current &&
+                !replayedDuringReconnectRef.current.some((b) => b.seq === incoming.seq)
+              ) {
+                replayedDuringReconnectRef.current.push(incoming);
+              }
+
+              if (wsReadyForAlertsRef.current) {
+                if (incoming.isWicket) {
+                  if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+                  setFlashMoment({
+                    seq: incoming.seq,
+                    kind: 'wicket',
+                    text: `WICKET! ${incoming.dismissedBatter || incoming.striker} dismissed by ${incoming.bowler}`,
+                  });
+                  flashTimerRef.current = setTimeout(() => setFlashMoment(null), 3500);
+                } else if (incoming.runsOffBat === 6 || incoming.runsOffBat === 4) {
+                  if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+                  setFlashMoment({
+                    seq: incoming.seq,
+                    kind: incoming.runsOffBat === 6 ? 'six' : 'four',
+                    text: `${incoming.runsOffBat === 6 ? 'SIX!' : 'FOUR!'} ${incoming.striker} off ${incoming.bowler}`,
+                  });
+                  flashTimerRef.current = setTimeout(() => setFlashMoment(null), 3500);
+                }
+              }
+
               if (
                 incoming.isWicket &&
                 wsReadyForAlertsRef.current &&
@@ -206,6 +282,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                   setScriptId(incoming.scriptId);
                   setBalls([incoming]);
                   setSummaries([]);
+                  setReactions({});
                   void loadMyPredictionsRef.current();
                   return incoming.cycle;
                 }
@@ -215,6 +292,8 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 });
                 return prevCycle;
               });
+            } else if (msg.type === 'reaction') {
+              setReactions((prev) => ({ ...prev, [String(msg.seq)]: msg.counts }));
             } else if (msg.type === 'innings_summary') {
               setSummaries((prev) => {
                 const filtered = prev.filter(
@@ -269,6 +348,25 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     );
   }, [matchMeta, cycle, scriptId, balls]);
 
+  const insights = useMemo(() => {
+    if (!scoreboard) return null;
+    return computeMatchInsights(scoreboard, balls);
+  }, [scoreboard, balls]);
+
+  async function handleReact(seq: number, emoji: ReactionKey) {
+    setReactionStatus(null);
+    if (!user) {
+      onRequireLogin();
+      return;
+    }
+    try {
+      const res = await api.toggleReaction(matchId, seq, emoji);
+      setReactions((prev) => ({ ...prev, [String(res.seq)]: res.counts }));
+    } catch (err) {
+      setReactionStatus(err instanceof ApiError ? err.message : 'Unable to save reaction');
+    }
+  }
+
   async function triggerSimulate(count: number) {
     setAdminBusy(true);
     setAdminMessage(null);
@@ -293,7 +391,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     );
   }
 
-  if (error || !scoreboard) {
+  if (error || !scoreboard || !insights) {
     return (
       <div
         role="alert"
@@ -339,7 +437,31 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
 
   return (
     <div className="space-y-4">
-      <Scoreboard scoreboard={scoreboard} wsState={wsState} />
+      <Scoreboard
+        scoreboard={scoreboard}
+        wsState={wsState}
+        recentBalls={balls}
+        flashMoment={flashMoment}
+      />
+
+      {catchUp && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-3.5 py-2.5 text-xs text-emerald-200"
+        >
+          <span>
+            <strong>Catch up:</strong> Replayed {catchUp.count} missed ball(s) (+{catchUp.runs}{' '}
+            runs, {catchUp.boundaries} boundary/six, {catchUp.wickets} wicket(s)).
+          </span>
+          <button
+            type="button"
+            onClick={() => setCatchUp(null)}
+            className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-semibold text-emerald-200 hover:bg-emerald-500/30"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2 text-xs">
         <span className="text-slate-300">Live Wicket Browser Alerts</span>
@@ -408,7 +530,15 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         role="tablist"
         aria-label="Match centre panels"
         onKeyDown={(e) => {
-          const order: MatchTab[] = ['feed', 'predict', 'leaderboard', 'chat', 'ask'];
+          const order: MatchTab[] = [
+            'feed',
+            'scorecard',
+            'insights',
+            'predict',
+            'leaderboard',
+            'chat',
+            'ask',
+          ];
           const curIdx = order.indexOf(activeTab);
           if (e.key === 'ArrowRight') {
             e.preventDefault();
@@ -418,11 +548,13 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
             setActiveTab(order[(curIdx - 1 + order.length) % order.length]);
           }
         }}
-        className="grid grid-cols-5 gap-1 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-[11px] sm:text-xs"
+        className="grid grid-cols-4 gap-1 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-[11px] sm:grid-cols-7 sm:text-xs"
       >
         {(
           [
             ['feed', `Feed (${balls.length})`],
+            ['scorecard', 'Card'],
+            ['insights', 'Insights'],
             ['predict', `Ov ${scoreboard.openPrediction.over}`],
             ['leaderboard', 'Board'],
             ['chat', 'Chat'],
@@ -454,9 +586,36 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
           role="tabpanel"
           aria-labelledby="tab-feed"
           aria-label="Ball by ball commentary feed"
+          className="space-y-2"
         >
-          <BallFeed balls={balls} />
+          {reactionStatus && (
+            <p role="alert" className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 text-xs text-amber-200">
+              {reactionStatus}
+            </p>
+          )}
+          <BallFeed
+            balls={balls}
+            reactions={reactions}
+            canReact={Boolean(user)}
+            onReact={(seq, emoji) => void handleReact(seq, emoji)}
+          />
         </section>
+      )}
+
+      {activeTab === 'scorecard' && (
+        <div id="panel-scorecard" role="tabpanel" aria-labelledby="tab-scorecard">
+          <ScorecardPanel scoreboard={scoreboard} />
+        </div>
+      )}
+
+      {activeTab === 'insights' && (
+        <div id="panel-insights" role="tabpanel" aria-labelledby="tab-insights">
+          <MatchInsightsPanel
+            scoreboard={scoreboard}
+            insights={insights}
+            summaries={summaries}
+          />
+        </div>
       )}
 
       {activeTab === 'predict' && (
@@ -477,6 +636,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         <div id="panel-leaderboard" role="tabpanel" aria-labelledby="tab-leaderboard">
           <LeaderboardPanel
             entries={leaderboard}
+            fanOfTheOver={fanOfTheOver}
             loading={lbLoading}
             error={lbError}
             currentUserId={user?.id}
