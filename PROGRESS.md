@@ -30,13 +30,17 @@
 - **Deployed on Render (`00b2bf7`):** Verified live `GET https://krikbuzz-live-yaj1.onrender.com/api/matches/demo/leaderboard` returning `HTTP 200`.
 - **Tests:** `tests/predictions.test.ts` (2/2 passing).
 
-### Phase 5 — Realtime Chat, Multilingual Moderation & Dual-Provider AI (`VERIFIED` locally; push pending)
-- **Status:** `VERIFIED` (`npm run typecheck`, `npm run build`, `11/11` Vitest files / `45/45` mocked-LLM tests passing in `krikbuzz_test`, plus 5 real Gemini/Groq smoke calls verifying 25-ball commentary batching, moderation, and Ask grounding).
-- **Implemented:** `src/ai/llm.ts`, `src/ai/moderation.ts`, `src/ai/commentary.ts`, `src/ai/seedCommentary.json` (25 pre-generated lines for `script-01`), `scripts/pregenerate-commentary.ts`, `src/ai/ask.ts`, `src/routes/chat.ts`, `src/routes/ask.ts`, `ChatPanel.tsx`, `AskPanel.tsx`.
-- **Tests:** `tests/moderation.test.ts` (3/3), `tests/ask.test.ts` (3/3), `tests/chat.commentary.contract.test.ts` (2/2).
+### Phase 5 — Realtime Chat, Multilingual Moderation & Dual-Provider AI (`VERIFIED`)
+- **Deployed on Render (`f2a5a3c`):** Verified live `GET https://krikbuzz-live-yaj1.onrender.com/api/matches/demo/chat` returning `HTTP 200`.
+- **Tests:** `11/11` Vitest files, `45/45` mocked-LLM tests passing + 5 real Gemini/Groq smoke calls.
 
-### Phase 6 — Polish, Accessibility, Load Test & Deliverables
-- **Status:** Pending
+### Phase 6 — Polish, Accessibility, Load Test, 10-Min Soak & Docs (`VERIFIED` locally; push pending)
+- **Status:** `VERIFIED`
+- **M7 UI Polish:** Added skip link (`web/src/App.tsx`), arrow-key `tablist`/`tabpanel` ARIA semantics, retry button on error state, and `360 px` `overflow-x-hidden` layout audit.
+- **50-Client Local Load Test (`scripts/loadtest.ts` vs `http://localhost:3099`):** `50/50` clients connected, `6` live balls observed (`seq 13..18`), `0` missing deliveries, `0` duplicates, `0` seq gaps, persist-to-receive `p50=0 ms / p95=72 ms / max=74 ms`, fanout spread `p95=9 ms / max=39 ms`.
+- **10-Minute Local Soak (`krikbuzz_dev`, `PORT=3099`):** Ran `617 s` (`245` balls, `seq 1..245`, `cycles [1, 2]`), `0` gaps, `0` duplicates, `0` crashes, mid-soak `30 s` WS disconnect at `seq=119` reconnected cleanly with `?since=119` to `seq=133`; live simulation continued uninterrupted through transient Gemini `503` fallback.
+- **Secret Scan:** Scanned all `71` tracked files and full `git log --all -p` against 7 live `.env` secrets and key regexes — `0` real secret hits.
+- **Docs:** Added `ARCHITECTURE.md`, `WALKTHROUGH.md` (25 Q&As), updated `README.md` (3-line description `425` chars < 600, test logins without real passwords, honest status, AI usage log).
 
 ### Phase 7 — Stretch Goals (G1 Multi-Instance Redis, G2 Innings Summary, PWA)
 - **Status:** Pending

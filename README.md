@@ -1,20 +1,25 @@
 # Krikbuzz Live
 
-Real-time T20 cricket match centre with live ball-by-ball WebSocket updates, gap-free replay, over predictions, moderated chat, and grounded AI commentary/Q&A.
+Krikbuzz Live is a real-time T20 cricket match centre built with TypeScript, Express 5, WebSockets (`ws`), React 19, and PostgreSQL.
+It pairs a deterministic scoring engine and gap-free WebSocket replay (`?since=`) with live over predictions, multilingual-moderated chat, and batched AI commentary.
+Ask the Match restricts Gemini/Groq to typed server queries with numeric grounding checks so no cricket stat is ever hallucinated.
+
+- **Live URL:** https://krikbuzz-live-yaj1.onrender.com
+- **Docs:** [PLAN.md](PLAN.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [WALKTHROUGH.md](WALKTHROUGH.md) · [PROGRESS.md](PROGRESS.md)
 
 ## Stack
-- **Backend:** TypeScript, Node.js, Express 5, `ws`, Zod v4, `bcrypt`, `jsonwebtoken`, `pg` (Supabase PostgreSQL)
-- **Frontend:** React 19, Vite 8, Tailwind CSS v4 (mobile-first 360 px+)
+- **Backend:** TypeScript, Node.js, Express 5, `ws`, Zod v4, `bcrypt`, `jsonwebtoken`, `pg` (Supabase PostgreSQL via Supavisor Session Pooler `:5432`)
+- **Frontend:** React 19, Vite 8, Tailwind CSS v4 (mobile-first `360 px+`, keyboard & screen-reader accessible)
 - **AI:** `@google/genai` (`gemini-3.5-flash-lite`) for 25-ball batch commentary; `groq-sdk` (`openai/gpt-oss-20b`) reserved for moderation & Ask the Match
-- **Tests:** Vitest + Supertest
+- **Tests:** Vitest + Supertest + `scripts/loadtest.ts`
 
 ## Setup
-1. Copy `.env.example` to `.env` and fill in `DATABASE_URL` (Supavisor Session Mode port `5432`), `TEST_DATABASE_URL`, `JWT_SECRET` (≥32 chars), `SEED_ADMIN_PASSWORD` (≥8 chars), and `SEED_FAN_PASSWORD` (≥8 chars). There are no default secret or password fallbacks in code.
+1. Copy `.env.example` to `.env` and fill in `DATABASE_URL` (Supavisor Session Mode `:5432`), `DB_SCHEMA=krikbuzz_dev` (local dev), `TEST_DATABASE_URL` (`TEST_DB_SCHEMA=krikbuzz_test`), `JWT_SECRET` (≥32 chars), `SEED_ADMIN_PASSWORD` (≥8 chars), `SEED_FAN_PASSWORD` (≥8 chars), and optional `GEMINI_API_KEY` / `GROQ_API_KEY`. There are no default secret or password fallbacks in code.
 2. Install dependencies:
    ```bash
    npm install
    ```
-3. Run database migrations & seed test logins:
+3. Run additive database migrations & seed test logins:
    ```bash
    npm run db:migrate
    npm run db:seed
@@ -28,24 +33,33 @@ Real-time T20 cricket match centre with live ball-by-ball WebSocket updates, gap
    npm run build
    npm start
    ```
+6. Run unit + contract tests and WebSocket load test:
+   ```bash
+   npm test
+   npm run loadtest -- http://localhost:3000 --clients=50 --duration=15
+   ```
 
 ## Test Logins (Seeded from Environment)
+Seeded idempotently via `npm run db:seed` (or first server boot) using credentials from `.env` / Render environment variables (passwords are never stored in code or docs):
 | Role | Default Email (`SEED_*_EMAIL`) | Password Env Var |
 | :--- | :--- | :--- |
 | `admin` | `admin@krikbuzz.live` | `SEED_ADMIN_PASSWORD` |
 | `fan` | `fan@krikbuzz.live` | `SEED_FAN_PASSWORD` |
 
 ## Feature Status (Honest)
-- **Phase 1 (`VERIFIED`):** Repo scaffold, `.gitignore`/`.env.example`, Postgres schema/migration/seed, `testGuard` + database-wide advisory lock key isolation, strict fail-fast production secret/password validation, `GET /api/health` + `GET /api/health/db`, `POST /api/auth/signup` (enforces `fan` role), `POST /api/auth/login` (bcrypt, JWT, rate-limit `429`), RBAC middleware (`401`/`403`), `/ws` ping/pong heartbeat proof.
-- **Phase 2 (`VERIFIED`):** Pure deterministic T20 scoring engine (`src/engine/scoring.ts`), 20 seeded deterministic T20 scripts (`src/engine/scripts.ts`), dedicated-connection advisory lock simulator (`src/engine/simulator.ts`, 2.5 s loop, cycle rollover, DB resume, 6 h ball pruning, no pause), `GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=`, and `POST /api/matches/:id/simulate` (admin only).
-- **Phase 3 (`VERIFIED`):** Race-free WebSocket replay hub (`src/ws/hub.ts`: persist-first broadcast, buffer live balls during DB replay + deduplicate, omit `since` = current cycle only, ping/pong heartbeats, slow-socket drop), reconnect client (`web/src/lib/wsClient.ts`: `lastSeq`, backoff+jitter, never `since=0`), mobile-first Live Match Centre (`Scoreboard.tsx`, `BallFeed.tsx`, `MatchesPage.tsx`, `MatchCentrePage.tsx`).
-- **Phase 4 (`VERIFIED`):** Transactional 1-based over predictions (`POST /api/matches/:id/predictions`, `GET /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard`), locks inside DB transaction when the over's 1st delivery is bowled (`409` on locked/duplicate, `400` on invalid bucket/over), idempotent bucket scoring (`10` exact / `3` adjacent / `0` miss), live WS leaderboard refresh, `PredictionPanel.tsx` & `LeaderboardPanel.tsx`.
-- **Phase 5 (`VERIFIED`):** Realtime chat (`POST /api/matches/:id/chat`, max 5 msgs/10s → `429`, multilingual English/Hindi/Telugu Latin-script AI moderation → `422` with blocklist fallback & XML prompt-injection isolation, safe plain-text rendering); non-blocking AI commentary (`src/ai/commentary.ts`, 25-ball batch pre-generation cached by `(script_id, ball_key)` in `ai_commentary_cache` + `src/ai/seedCommentary.json`, template fallback); grounded Ask the Match (`POST /api/matches/:id/ask`, typed query picker → server code computes all numbers → numeric grounding check + deterministic fallback parser).
-- **Phases 6–7:** Pending (UI polish, load test, 10-min soak, docs, stretch goals).
+- **M1 Auth & Roles (`VERIFIED`):** Bcrypt passwords, JWT bearer auth, signup always enforces `fan`, `requireRole('admin')` guards `POST /api/matches/:id/simulate`, login rate-limited (`429`).
+- **M2 Live Feed & Simulator (`VERIFIED`):** Pure deterministic `deriveMatchScoreboard()` (`src/engine/scoring.ts`), 20 seeded T20 scripts, dedicated `pg.Client` advisory lock (`src/db/advisoryLock.ts` + `src/engine/simulator.ts`), 2.5 s loop, cycle rollover, DB resume, 6 h ball pruning, `GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=`, `POST /api/matches/:id/simulate` (no pause).
+- **M3 Realtime & Replay (`VERIFIED`):** Persist-first broadcast, race-free live buffering during DB replay + deduplication, omit `since` = current cycle only, ping/pong heartbeats, slow-socket drop, reconnect backoff + jitter (`web/src/lib/wsClient.ts` never sends `since=0`), verified with 50-client local loadtest.
+- **M4 Predictions & Leaderboard (`VERIFIED`):** 1-based overs, transactional over-lock on 1st delivery (`409`), unique per user/match/cycle/innings/over, idempotent `10`/`3`/`0` settlement, live leaderboard.
+- **M5 Chat & Moderation (`VERIFIED`):** Realtime match chat, 5 msgs / 10 s (`429`), English/Hindi/Telugu Latin-script AI moderation (`422`) with blocklist fallback & XML prompt-injection isolation, plain-text React rendering.
+- **M6 AI Commentary & Ask (`VERIFIED`):** Non-blocking `type: "commentary"` keyed by `seq`, 25-ball batch pre-generation cached by `(script_id, ball_key)` + template fallback; Ask the Match uses typed server query functions + numeric grounding verifier + deterministic fallback parser.
+- **M7 UI Quality & Accessibility (`VERIFIED`):** 360 px mobile layout, loading/empty/error/reconnecting states, skip link, arrow-key tablist/tabpanel ARIA roles, visible focus outlines, `aria-live` scoreboard.
+- **Phase 7 Stretch Goals:** Pending implementation & verification (G2 innings summary, G1 Redis pub/sub, PWA offline scorecard, wicket notifications, voice Ask).
 
 ## AI Usage Log
-- **Phase 1:** Used AI pair programming (Antigravity / Gemini) to design `PLAN.md`, verify current 2026 Supabase/Render/Gemini/Groq limits against primary docs, scaffold the TypeScript Express 5 + React/Vite/Tailwind v4 project, implement Postgres schema/migrations/seed, test-DB & advisory-lock namespace isolation, strict secret validation, `GET /api/health` + `GET /api/health/db`, JWT/bcrypt auth routes with rate limiting, and Day-1 WebSocket heartbeat verification. All code reviewed, typed, built, and tested locally.
-- **Phase 2:** Used AI pair programming to design and verify the pure scoring engine, 20 seeded T20 match scripts, dedicated-connection Postgres advisory lock simulator with serialized step queue & 6 h pruning, match/balls/simulate endpoints, and Vitest unit + contract suites (6 files, 31 tests). Also fixed Vitest parallel contract test DB contention (`fileParallelism: false`) and enforced non-prod `public`-schema refusal.
-- **Phase 3:** Used AI pair programming to implement the buffer+replay+dedupe WebSocket hub, ping/pong dead-socket eviction, `MatchWsClient` with exponential backoff+jitter (never sending `since=0`), and the live Scoreboard / BallFeed / Matches UI sharing the pure scoring engine. Verified with reconnect & heartbeat Vitest tests.
-- **Phase 4:** Used AI pair programming to implement transactional over-lock checks (`FOR UPDATE` match-row lock + unique constraint), idempotent `settled_at IS NULL` scoring into `leaderboard_scores`, WS leaderboard notifications, and prediction/leaderboard UI panels. Verified with `tests/predictions.test.ts` (8 files, 37 tests).
-- **Phase 5:** Used AI pair programming to build `src/ai/llm.ts` (dual-provider Gemini/Groq queues, timeouts, 429 cooldown circuit-breaker, graceful key-less fallback), multilingual moderation, 25-ball batched commentary caching, and numeric-grounded Ask the Match. Verified with mocked-LLM tests (11 files, 45 tests) plus 5 live smoke calls (confirming Gemini 25-ball batch & Groq `gpt-oss-20b` headroom fix `max_tokens >= 1024`).
+- **Phase 1:** Designed `PLAN.md`, verified 2026 Supabase/Render/Gemini/Groq limits against primary docs, scaffolded Express 5 + React 19 + Tailwind v4 project, Postgres schema/migrations/seed, test-DB & advisory-lock isolation, strict secret validation, `/api/health` + `/api/health/db`, auth + rate limiting, and Day-1 WS proof.
+- **Phase 2:** Built pure T20 scoring engine, 20 seeded T20 scripts, dedicated-connection advisory lock simulator with serialized step queue & 6 h pruning, match/balls/simulate routes, and Vitest unit + contract tests; fixed Vitest parallel DB test contention (`fileParallelism: false`) and enforced non-prod `public` schema refusal.
+- **Phase 3:** Built buffer+replay+dedupe WS hub, ping/pong eviction, `wsClient.ts` backoff+jitter (never sending `since=0`), and live Scoreboard/BallFeed/Matches UI; verified with reconnect/heartbeat tests.
+- **Phase 4:** Built transactional over-lock validation, idempotent `settled_at IS NULL` scoring into `leaderboard_scores`, WS leaderboard refresh, and prediction/leaderboard UI; verified with `tests/predictions.test.ts`.
+- **Phase 5:** Built dual-provider `llm.ts`, multilingual moderation, 25-ball batched commentary caching, and numeric-grounded Ask; verified with mocked-LLM Vitest suites (11 files, 45 tests) plus 5 live Gemini/Groq smoke calls (fixing `gpt-oss-20b` reasoning token headroom `max_tokens >= 1024`).
+- **Phase 6:** Polished M7 accessibility (`skip link`, ARIA tabpanels + arrow navigation, error retry, 360 px overflow protection), built `scripts/loadtest.ts` (verified 50 local WS clients with 0 missing balls, `p95=72ms`, `max=74ms`), ran full secret scan (0 live secret hits), and authored `ARCHITECTURE.md` & `WALKTHROUGH.md`.
