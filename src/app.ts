@@ -5,7 +5,7 @@ import type { LlmClient } from './ai/llm.js';
 import { config } from './config.js';
 import { defaultSimulator, type MatchSimulator } from './engine/simulator.js';
 import { errorHandler } from './middleware/error.js';
-import { createLoadShedder, type LoadShedder } from './middleware/loadShed.js';
+import type { LoadShedder } from './middleware/loadShed.js';
 import { createAskRouter } from './routes/ask.js';
 import { authRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
@@ -98,8 +98,6 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
     app.get('/api/matches/:id/summary', options.loadShedder.protectLiveFeedMiddleware);
     app.post('/api/matches/:id/chat', options.loadShedder.protectLiveFeedMiddleware);
     app.post('/api/matches/:id/reactions', options.loadShedder.protectLiveFeedMiddleware);
-  } else {
-    void createLoadShedder;
   }
 
   app.use('/api', createChatRouter({ wsHub: options.wsHub, llm: options.llm }));

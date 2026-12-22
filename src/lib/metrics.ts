@@ -65,10 +65,6 @@ export class RuntimeMetrics {
     };
   }
 
-  getShedCount(): number {
-    return this.shedCount;
-  }
-
   getSnapshot(input: {
     wsConnections: number;
     llmQueueDepth: LlmQueueDepthSnapshot;
