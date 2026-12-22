@@ -127,7 +127,7 @@ export function createLlmClient(): LlmClient {
         config: {
           systemInstruction: req.systemPrompt,
           temperature: req.temperature ?? 0.3,
-          maxOutputTokens: req.maxTokens ?? 1024,
+          maxOutputTokens: Math.max(req.maxTokens ?? 1024, req.jsonMode ? 512 : 256),
           ...(req.jsonMode ? { responseMimeType: 'application/json' } : {}),
         },
       });

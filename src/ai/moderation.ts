@@ -26,15 +26,23 @@ const BLOCKED_LATIN_WORDS = [
   'retard',
   // Hindi (Latin transliteration)
   'madarchod',
+  'madarchodon',
   'bhenchod',
   'behenchod',
   'bhosdike',
+  'bhosadike',
+  'bhosdika',
   'bhosdi',
   'chutiya',
   'chutiye',
+  'chutiyapa',
   'chut',
+  'gaand',
+  'gaandu',
   'gandu',
   'harami',
+  'haramkhor',
+  'bhadwa',
   'kamina',
   'kamine',
   'randi',
@@ -47,14 +55,20 @@ const BLOCKED_LATIN_WORDS = [
   'bc',
   // Telugu (Latin transliteration)
   'lanja',
+  'lanjalu',
   'lanjakodaka',
   'lanjakoduku',
   'puka',
+  'pooka',
   'erripuka',
   'modda',
+  'guddha',
+  'sulli',
   'dengey',
+  'dengeyi',
   'dengu',
   'dengutha',
+  'denguthaa',
   'kojja',
   'boku',
   'munja',
@@ -77,7 +91,7 @@ const BLOCKED_SCRIPT_SUBSTRINGS = [
 const BLOCKLIST_REGEX = new RegExp(`\\b(?:${BLOCKED_LATIN_WORDS.join('|')})\\b`, 'i');
 
 export function normalizeModerationText(input: string): string {
-  return input
+  const leet = input
     .toLowerCase()
     .replaceAll('0', 'o')
     .replaceAll('1', 'i')
@@ -87,7 +101,10 @@ export function normalizeModerationText(input: string): string {
     .replaceAll('@', 'a')
     .replaceAll('5', 's')
     .replaceAll('$', 's')
-    .replaceAll('7', 't')
+    .replaceAll('7', 't');
+
+  return leet
+    .replace(/\b(?:[a-z]\s+){3,}[a-z]\b/g, (match) => match.replace(/\s+/g, ''))
     .replace(/([a-z])\1{2,}/g, '$1$1')
     .replace(/\s+/g, ' ')
     .trim();
@@ -105,9 +122,17 @@ export function isBlocklistedText(text: string): boolean {
   if (BLOCKLIST_REGEX.test(normalized)) {
     return true;
   }
-  // Also catch punctuation-split evasion like "f.u.c.k" or "m_c"
+  // Collapse stretched trailing characters down to 1 (e.g. "fuckkkk" -> "fuck")
+  const singleCollapsed = normalized.replace(/([a-z])\1+/g, '$1');
+  if (BLOCKLIST_REGEX.test(singleCollapsed)) {
+    return true;
+  }
+  // Catch punctuation-split evasion like "f.u.c.k" or "m_c"
   const dePunctuated = normalized.replace(/[^a-z0-9\s]/g, '');
-  return BLOCKLIST_REGEX.test(dePunctuated);
+  if (BLOCKLIST_REGEX.test(dePunctuated)) {
+    return true;
+  }
+  return BLOCKLIST_REGEX.test(dePunctuated.replace(/([a-z])\1+/g, '$1'));
 }
 
 export interface ModerationResult {
