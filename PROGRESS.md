@@ -18,8 +18,10 @@
   - `wss://krikbuzz-live-yaj1.onrender.com/ws?matchId=demo` → `{"type":"connected","matchId":"demo","serverTime":"2026-12-22T16:43:31.877Z"}`
 - **Automated Test Status:** `npm test` passed (`4` test files, `22` tests passing in `krikbuzz_test` schema); `npm run typecheck` and `npm run build` passed.
 
-### Phase 2 — Pure Scoring Engine, 20 T20 Scripts, Dedicated-Lock Simulator & Balls API
-- **Status:** Pending
+### Phase 2 — Pure Scoring Engine, 20 T20 Scripts, Dedicated-Lock Simulator & Balls API (`VERIFIED` locally; deploy pending)
+- **Status:** `VERIFIED` (local build, typecheck, `krikbuzz_dev` migrate/seed, and 6/6 Vitest files / 31/31 tests passing in `krikbuzz_test`).
+- **Implemented:** `src/engine/types.ts`, `src/engine/scoring.ts` (pure scoreboard reducer), `src/engine/scripts.ts` (20 deterministic seeded T20 scripts), `src/engine/simulator.ts` (dedicated `pg.Client` advisory lock, serialized step queue, 2.5 s loop, cycle rollover, DB resume, 6 h pruning, refuses `public` outside `production`), `src/routes/matches.ts` (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=`, `POST /api/matches/:id/simulate` admin-only with no pause).
+- **Tests run:** `tests/scoring.test.ts` (6/6), `tests/matches.contract.test.ts` (2/2), `tests/dbGuard.test.ts` (8/8), `tests/config.test.ts` (6/6), `tests/auth.unit.test.ts` (5/5), `tests/auth.contract.test.ts` (4/4).
 
 ### Phase 3 — WebSocket Replay Hub & Live Match UI
 - **Status:** Pending
