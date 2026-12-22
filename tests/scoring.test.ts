@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculateRunRate,
+  computeBallOverLabels,
   deriveMatchScoreboard,
+  formatBallOverLabel,
   formatOvers,
   rotateStrikeAfterBall,
   runsToBucket,
 } from '../src/engine/scoring.js';
 import { getAllScripts, scriptDeliveryToBallInput } from '../src/engine/scripts.js';
-import type { BallInput } from '../src/engine/types.js';
+import type { BallInput, ExtrasType } from '../src/engine/types.js';
 
 function makeBall(overrides: Partial<BallInput>): BallInput {
   return {
@@ -253,6 +255,143 @@ describe('scoring engine — pure cricket rules', () => {
       expect(sb.innings1.isComplete).toBe(true);
       expect(sb.matchComplete).toBe(true);
       expect(sb.resultText).toBeTruthy();
+
+      // Verify every script delivery produces legal ball labels 1..6 (or wd/nb) matching total legalBalls
+      const labels = computeBallOverLabels(inputs);
+      let countedLegal = 0;
+      for (const ball of inputs) {
+        const lbl = labels[ball.seq];
+        if (ball.extrasType === 'wide') {
+          expect(lbl).toBe(`Over ${ball.over} · wd`);
+        } else if (ball.extrasType === 'noball') {
+          expect(lbl).toBe(`Over ${ball.over} · nb`);
+        } else {
+          const m = lbl.match(/^Over (\d+) · ball (\d+)$/);
+          expect(m).not.toBeNull();
+          expect(Number(m![1])).toBe(ball.over);
+          expect(Number(m![2])).toBeGreaterThanOrEqual(1);
+          expect(Number(m![2])).toBeLessThanOrEqual(6);
+          countedLegal += 1;
+        }
+      }
+      expect(countedLegal).toBe(sb.innings1.legalBalls + (sb.innings2?.legalBalls ?? 0));
+    }
+  });
+
+  it('formats feed labels as Over N · ball M (1..6) and wd/nb cleanly for 4.2 overs and random innings with extras', () => {
+    // Reproducer 1: 4 overs complete + 2 legal balls = 26 legal balls -> scoreboard 4.2, feed "Over 5 · ball 2"
+    // Plus a wide in Over 4 after 5 legal balls + a 7th delivery so deliveryInOver reaches 8 (> 6)
+    const reproBalls: BallInput[] = [];
+    let seq = 1;
+    for (let over = 1; over <= 5; over += 1) {
+      if (over === 4) {
+        // Inject 2 wides and 1 no-ball inside Over 4 -> 9 total deliveries, 6 legal balls
+        for (let b = 1; b <= 5; b += 1) {
+          reproBalls.push(makeBall({ seq: seq++, innings: 1, over: 4, deliveryInOver: b, runsOffBat: 1 }));
+        }
+        reproBalls.push(makeBall({ seq: seq++, innings: 1, over: 4, deliveryInOver: 6, extrasType: 'wide', extrasRuns: 1 }));
+        reproBalls.push(makeBall({ seq: seq++, innings: 1, over: 4, deliveryInOver: 7, extrasType: 'noball', extrasRuns: 1, runsOffBat: 2 }));
+        reproBalls.push(makeBall({ seq: seq++, innings: 1, over: 4, deliveryInOver: 8, runsOffBat: 0 })); // 6th legal ball
+        continue;
+      }
+      const legalCount = over === 5 ? 2 : 6;
+      for (let b = 1; b <= legalCount; b += 1) {
+        reproBalls.push(makeBall({ seq: seq++, innings: 1, over, deliveryInOver: b, runsOffBat: 1 }));
+      }
+    }
+
+    const reproSb = deriveMatchScoreboard(META, reproBalls);
+    expect(reproSb.innings1.overs).toBe('4.2');
+    expect(reproSb.innings1.legalBalls).toBe(26);
+
+    const reproLabels = computeBallOverLabels(reproBalls);
+    expect(reproLabels[reproBalls.find((b) => b.over === 4 && b.deliveryInOver === 6)!.seq]).toBe('Over 4 · wd');
+    expect(reproLabels[reproBalls.find((b) => b.over === 4 && b.deliveryInOver === 7)!.seq]).toBe('Over 4 · nb');
+    expect(reproLabels[reproBalls.find((b) => b.over === 4 && b.deliveryInOver === 8)!.seq]).toBe('Over 4 · ball 6');
+    expect(reproLabels[reproBalls[reproBalls.length - 1].seq]).toBe('Over 5 · ball 2');
+    expect(formatBallOverLabel({ over: 4, extrasType: 'wide' }, 7)).toBe('Over 4 · wd');
+    expect(formatBallOverLabel({ over: 4, extrasType: 'noball' }, 7)).toBe('Over 4 · nb');
+
+    // Randomized innings (30 seeds with heavy wides, no-balls, byes, leg-byes)
+    for (let seed = 1; seed <= 30; seed += 1) {
+      let state = seed * 9973;
+      const rand = () => {
+        state = (1664525 * state + 1013904223) >>> 0;
+        return state / 0x100000000;
+      };
+
+      const randBalls: BallInput[] = [];
+      let rSeq = 1;
+      let wickets = 0;
+      for (let over = 1; over <= 20 && wickets < 10; over += 1) {
+        let legalInOver = 0;
+        let deliveryInOver = 0;
+        while (legalInOver < 6 && wickets < 10) {
+          deliveryInOver += 1;
+          const roll = rand();
+          let extrasType: ExtrasType = 'none';
+          let extrasRuns = 0;
+          let runsOffBat = 0;
+          let isWicket = false;
+          if (roll < 0.16) {
+            extrasType = 'wide';
+            extrasRuns = 1;
+          } else if (roll < 0.28) {
+            extrasType = 'noball';
+            extrasRuns = 1;
+            runsOffBat = Math.floor(rand() * 5);
+          } else if (roll < 0.36) {
+            extrasType = roll < 0.32 ? 'bye' : 'legbye';
+            extrasRuns = 1;
+          } else if (roll < 0.43) {
+            isWicket = true;
+            wickets += 1;
+          } else {
+            runsOffBat = [0, 1, 2, 4, 6][Math.floor(rand() * 5)];
+          }
+
+          randBalls.push(
+            makeBall({
+              seq: rSeq++,
+              innings: 1,
+              over,
+              deliveryInOver,
+              runsOffBat,
+              extrasType,
+              extrasRuns,
+              isWicket,
+              wicketKind: isWicket ? 'bowled' : null,
+            }),
+          );
+          if (extrasType !== 'wide' && extrasType !== 'noball') {
+            legalInOver += 1;
+          }
+        }
+      }
+
+      const sb = deriveMatchScoreboard(META, randBalls);
+      const randLabels = computeBallOverLabels(randBalls);
+      let legalLabelCount = 0;
+
+      for (const b of randBalls) {
+        const lbl = randLabels[b.seq];
+        if (b.extrasType === 'wide') {
+          expect(lbl).toBe(`Over ${b.over} · wd`);
+        } else if (b.extrasType === 'noball') {
+          expect(lbl).toBe(`Over ${b.over} · nb`);
+        } else {
+          const match = lbl.match(/^Over (\d+) · ball (\d+)$/);
+          expect(match, `Unexpected feed label "${lbl}"`).not.toBeNull();
+          expect(Number(match![1])).toBe(b.over);
+          expect(Number(match![2])).toBeGreaterThanOrEqual(1);
+          expect(Number(match![2])).toBeLessThanOrEqual(6);
+          legalLabelCount += 1;
+        }
+      }
+
+      // Count of numbered legal feed balls matches scoreboard legalBalls exactly
+      expect(legalLabelCount).toBe(sb.innings1.legalBalls);
+      expect(sb.innings1.overs).toBe(formatOvers(legalLabelCount));
     }
   });
 });

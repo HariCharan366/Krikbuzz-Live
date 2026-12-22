@@ -125,7 +125,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
                           rx="2"
                           fill="#34d399"
                         >
-                          <title>{`Inn 1 Ov ${overNum}: ${o1.runs} runs, ${o1.wickets} wkt`}</title>
+                          <title>{`Inn 1 · Over ${overNum}: ${o1.runs} runs, ${o1.wickets} wkt`}</title>
                         </rect>
                         {o1.wickets > 0 && (
                           <circle
@@ -147,7 +147,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
                           rx="2"
                           fill="#38bdf8"
                         >
-                          <title>{`Inn 2 Ov ${overNum}: ${o2.runs} runs, ${o2.wickets} wkt`}</title>
+                          <title>{`Inn 2 · Over ${overNum}: ${o2.runs} runs, ${o2.wickets} wkt`}</title>
                         </rect>
                         {o2.wickets > 0 && (
                           <circle cx={xBase + 16} cy={Math.max(8, 115 - h2)} r="3.2" fill="#fb7185" />
@@ -399,7 +399,9 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
                     </strong>{' '}
                     {f.batter}
                   </span>
-                  <span className="shrink-0 text-slate-400 tabular-nums">({f.over} ov)</span>
+                  <span className="shrink-0 text-slate-400 tabular-nums">
+                    ({f.overLabel ?? `Over ${f.over}`})
+                  </span>
                 </li>
               ))}
             </ul>

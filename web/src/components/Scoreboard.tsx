@@ -1,4 +1,9 @@
-import { formatBallOutcomeToken, type BallRecord, type MatchScoreboard } from '../lib/scoring';
+import {
+  computeBallOverLabels,
+  formatBallOutcomeToken,
+  type BallRecord,
+  type MatchScoreboard,
+} from '../lib/scoring';
 import type { WsConnectionState } from '../lib/wsClient';
 
 export interface LiveFlashMoment {
@@ -31,6 +36,7 @@ export function Scoreboard({
     : undefined;
   const bowlerStat = activeInn.bowler ? activeInn.bowlers[activeInn.bowler] : undefined;
   const currentOver = activeInn.oversList[activeInn.oversList.length - 1];
+  const recentLabels = computeBallOverLabels(recentBalls);
 
   return (
     <section
@@ -168,7 +174,7 @@ export function Scoreboard({
 
         <div className="space-y-1 rounded-lg bg-slate-950/70 p-2.5">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Bowler &amp; This Over
+            Bowler &amp; This Over{currentOver ? ` (Over ${currentOver.over})` : ''}
           </p>
           {activeInn.bowler ? (
             <>
@@ -209,7 +215,7 @@ export function Scoreboard({
             return (
               <span
                 key={`last6-${ball.seq}`}
-                title={`Inn ${ball.innings} Over ${ball.over}.${ball.deliveryInOver}`}
+                title={`Inn ${ball.innings} · ${recentLabels[ball.seq]}`}
                 className={`rounded-md px-1.5 py-0.5 font-bold tabular-nums ${
                   ball.isWicket
                     ? 'bg-rose-500/25 text-rose-200'

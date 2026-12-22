@@ -116,7 +116,7 @@ export function MatchInsightsPanel({
                       {m.kind.replace('_', ' ')}
                     </span>
                     <span className="text-[11px] text-slate-400 tabular-nums">
-                      Inn {m.innings} · {m.over}.{m.deliveryInOver} (seq #{m.seq})
+                      Inn {m.innings} · {m.ballLabel ?? `Over ${m.over}`} (seq #{m.seq})
                     </span>
                   </div>
                   <p className="mt-1 font-semibold text-white">{m.title}</p>

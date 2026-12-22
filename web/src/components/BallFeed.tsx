@@ -1,5 +1,5 @@
 import type { ReactionCounts, ReactionKey } from '../lib/api';
-import { formatBallOutcomeToken, type BallRecord } from '../lib/scoring';
+import { computeBallOverLabels, formatBallOutcomeToken, type BallRecord } from '../lib/scoring';
 
 interface BallFeedProps {
   balls: BallRecord[];
@@ -22,6 +22,7 @@ export function BallFeed({
   onReact,
 }: BallFeedProps) {
   const ordered = [...balls].sort((a, b) => b.seq - a.seq);
+  const ballLabels = computeBallOverLabels(ordered);
 
   if (ordered.length === 0) {
     return (
@@ -57,7 +58,7 @@ export function BallFeed({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-400">
                   <span className="font-semibold text-slate-200">
-                    Inn {ball.innings} · Over {ball.over}.{ball.deliveryInOver}
+                    Inn {ball.innings} · {ballLabels[ball.seq]}
                   </span>
                   <span className="tabular-nums">seq #{ball.seq}</span>
                 </div>

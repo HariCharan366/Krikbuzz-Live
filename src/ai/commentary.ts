@@ -174,7 +174,7 @@ export async function generateCommentaryBatch(
     systemPrompt: [
       'You are a T20 cricket TV commentator.',
       'For each delivery in the input array, write ONE vivid commentary sentence (max 22 words).',
-      'Use ONLY that single delivery’s bowler, striker, runsOffBat, extras, and wicket fields — never invent match totals, overs, or earlier balls.',
+      'Use ONLY that single delivery’s bowler, striker, runsOffBat, extras, and wicket fields — never invent match totals, overs, ball numbers > 6, or earlier balls.',
       'Return strictly JSON: {"lines": [{"ballKey": "...", "line": "..."}]}.',
     ].join(' '),
     userPrompt: JSON.stringify(compactItems),

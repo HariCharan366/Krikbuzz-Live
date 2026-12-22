@@ -37,6 +37,50 @@ export function runsToBucket(runs: number): PredictionBucket {
   return '11+';
 }
 
+/**
+ * Formats a single delivery using 1-based over N and 1-based legal ball M (1..6),
+ * or 'wd' / 'nb' for non-legal deliveries so feed/card/moments never show balls > 6.
+ */
+export function formatBallOverLabel(
+  ball: Pick<BallInput, 'over' | 'extrasType'>,
+  legalBallInOver?: number | null,
+): string {
+  if (ball.extrasType === 'wide') {
+    return `Over ${ball.over} · wd`;
+  }
+  if (ball.extrasType === 'noball') {
+    return `Over ${ball.over} · nb`;
+  }
+  const safeBall =
+    typeof legalBallInOver === 'number' && legalBallInOver >= 1
+      ? Math.min(6, Math.floor(legalBallInOver))
+      : 1;
+  return `Over ${ball.over} · ball ${safeBall}`;
+}
+
+/**
+ * Derives display labels ("Over N · ball M" | "Over N · wd" | "Over N · nb")
+ * keyed by ball `seq`, counting legal balls strictly 1..6 per (cycle, innings, over).
+ */
+export function computeBallOverLabels(
+  balls: ReadonlyArray<Pick<BallInput, 'seq' | 'cycle' | 'innings' | 'over' | 'extrasType'>>,
+): Record<number, string> {
+  const sorted = [...balls].sort((a, b) => a.seq - b.seq);
+  const legalByOver = new Map<string, number>();
+  const labels: Record<number, string> = {};
+
+  for (const ball of sorted) {
+    const key = `${ball.cycle}:${ball.innings}:${ball.over}`;
+    let count = legalByOver.get(key) ?? 0;
+    if (isLegalDelivery(ball.extrasType)) {
+      count += 1;
+      legalByOver.set(key, count);
+    }
+    labels[ball.seq] = formatBallOverLabel(ball, count);
+  }
+  return labels;
+}
+
 export function formatBallOutcomeToken(ball: Pick<BallInput, 'runsOffBat' | 'extrasType' | 'extrasRuns' | 'isWicket'>): string {
   if (ball.isWicket) {
     const total = ball.runsOffBat + ball.extrasRuns;
@@ -195,6 +239,7 @@ function applyBallsToInnings(
   if (balls.length === 0) return inn;
 
   const overMap = new Map<number, OverSummary>();
+  const overLegalCounts = new Map<number, number>();
   let activePair: [string, string] | null = null;
   let partnershipRuns = 0;
   let partnershipBalls = 0;
@@ -205,6 +250,8 @@ function applyBallsToInnings(
 
     const legal = isLegalDelivery(ball.extrasType);
     const totalOnBall = ball.runsOffBat + ball.extrasRuns;
+    const legalInOver = (overLegalCounts.get(ball.over) ?? 0) + (legal ? 1 : 0);
+    if (legal) overLegalCounts.set(ball.over, legalInOver);
 
     const sortedPair = [ball.striker, ball.nonStriker].sort() as [string, string];
     if (!activePair) {
@@ -269,6 +316,7 @@ function applyBallsToInnings(
         wicketNumber: inn.wickets,
         runs: inn.runs,
         over: formatOvers(inn.legalBalls),
+        overLabel: formatBallOverLabel(ball, legalInOver),
         batter: outName,
         bowler: ball.bowler,
       });

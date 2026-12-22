@@ -21,7 +21,12 @@ import {
   type ReactionCounts,
   type ReactionKey,
 } from '../lib/api';
-import { computeMatchInsights, deriveMatchScoreboard, type BallRecord } from '../lib/scoring';
+import {
+  computeBallOverLabels,
+  computeMatchInsights,
+  deriveMatchScoreboard,
+  type BallRecord,
+} from '../lib/scoring';
 import { createMatchWsClient, type WsConnectionState } from '../lib/wsClient';
 
 type MatchTab = 'feed' | 'scorecard' | 'insights' | 'predict' | 'leaderboard' | 'chat' | 'ask';
@@ -74,6 +79,8 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   wicketAlertsRef.current = wicketAlerts;
   const wsReadyForAlertsRef = useRef(false);
   const maxBallSeqRef = useRef(0);
+  const ballsRef = useRef<BallRecord[]>([]);
+  ballsRef.current = balls;
   const disconnectBaselineSeqRef = useRef<number | null>(null);
   const replayedDuringReconnectRef = useRef<BallRecord[]>([]);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -272,8 +279,10 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 Notification.permission === 'granted'
               ) {
                 const who = incoming.dismissedBatter || incoming.striker;
+                const ballLabels = computeBallOverLabels([...ballsRef.current, incoming]);
+                const ballLabel = ballLabels[incoming.seq] ?? `Over ${incoming.over}`;
                 new Notification(`WICKET! ${who} out`, {
-                  body: `Innings ${incoming.innings} · Over ${incoming.over}.${incoming.deliveryInOver} (${incoming.bowler})`,
+                  body: `Innings ${incoming.innings} · ${ballLabel} (${incoming.bowler})`,
                 });
               }
 

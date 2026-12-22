@@ -71,6 +71,7 @@ export interface FallOfWicket {
   wicketNumber: number;
   runs: number;
   over: string;
+  overLabel?: string;
   batter: string;
   bowler: string;
 }
@@ -102,6 +103,7 @@ export interface KeyMoment {
   innings: 1 | 2;
   over: number;
   deliveryInOver: number;
+  ballLabel?: string;
   kind: 'wicket' | 'six' | 'big_over' | 'milestone' | 'result';
   title: string;
   detail: string;

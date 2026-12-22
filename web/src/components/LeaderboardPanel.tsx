@@ -40,7 +40,7 @@ export function LeaderboardPanel({
               ★ Fan of the Over
             </span>
             <p className="mt-0.5 text-slate-100">
-              <strong>{fanOfTheOver.name}</strong> · Inn {fanOfTheOver.innings} Ov{' '}
+              <strong>{fanOfTheOver.name}</strong> · Inn {fanOfTheOver.innings} · Over{' '}
               {fanOfTheOver.over} ({fanOfTheOver.bucket})
             </p>
           </div>

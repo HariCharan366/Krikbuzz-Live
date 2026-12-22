@@ -1,3 +1,4 @@
+import { computeBallOverLabels } from './scoring.js';
 import type { BallInput, KeyMoment, MatchScoreboard, MatchSituationInsights } from './types.js';
 
 export const WIN_PROB_FORMULA_VERSION = 'logistic-t20-v1';
@@ -23,6 +24,7 @@ export function extractKeyMoments(
 ): KeyMoment[] {
   const moments: KeyMoment[] = [];
   const sorted = [...rawBalls].sort((a, b) => a.seq - b.seq);
+  const ballLabels = computeBallOverLabels(sorted);
 
   let inn1Running = 0;
   let inn2Running = 0;
@@ -34,6 +36,7 @@ export function extractKeyMoments(
   let inn2Crossed150 = false;
 
   for (const ball of sorted) {
+    const label = ballLabels[ball.seq];
     const total = ball.runsOffBat + ball.extrasRuns;
     if (ball.innings === 1) inn1Running += total;
     else inn2Running += total;
@@ -45,9 +48,10 @@ export function extractKeyMoments(
         innings: ball.innings,
         over: ball.over,
         deliveryInOver: ball.deliveryInOver,
+        ballLabel: label,
         kind: 'wicket',
         title: `WICKET! ${victim} out`,
-        detail: `${ball.bowler} strikes (${ball.wicketKind ?? 'out'}) in Inn ${ball.innings}, Over ${ball.over}.${ball.deliveryInOver}.`,
+        detail: `${ball.bowler} strikes (${ball.wicketKind ?? 'out'}) in Inn ${ball.innings}, ${label}.`,
       });
     } else if (ball.runsOffBat === 6) {
       moments.push({
@@ -55,9 +59,10 @@ export function extractKeyMoments(
         innings: ball.innings,
         over: ball.over,
         deliveryInOver: ball.deliveryInOver,
+        ballLabel: label,
         kind: 'six',
         title: `MAXIMUM! ${ball.striker} hits 6`,
-        detail: `Smoked off ${ball.bowler} in Inn ${ball.innings}, Over ${ball.over}.${ball.deliveryInOver}.`,
+        detail: `Smoked off ${ball.bowler} in Inn ${ball.innings}, ${label}.`,
       });
     }
 
@@ -72,9 +77,10 @@ export function extractKeyMoments(
           innings: 1,
           over: ball.over,
           deliveryInOver: ball.deliveryInOver,
+          ballLabel: label,
           kind: 'milestone',
           title: `${teamName} cross 50`,
-          detail: `Reached ${runTotal} runs at Over ${ball.over}.${ball.deliveryInOver}.`,
+          detail: `Reached ${runTotal} runs at ${label}.`,
         });
       }
       if (!inn1Crossed100 && runTotal >= 100) {
@@ -84,9 +90,10 @@ export function extractKeyMoments(
           innings: 1,
           over: ball.over,
           deliveryInOver: ball.deliveryInOver,
+          ballLabel: label,
           kind: 'milestone',
           title: `${teamName} cross 100`,
-          detail: `Reached ${runTotal} runs at Over ${ball.over}.${ball.deliveryInOver}.`,
+          detail: `Reached ${runTotal} runs at ${label}.`,
         });
       }
       if (!inn1Crossed150 && runTotal >= 150) {
@@ -96,9 +103,10 @@ export function extractKeyMoments(
           innings: 1,
           over: ball.over,
           deliveryInOver: ball.deliveryInOver,
+          ballLabel: label,
           kind: 'milestone',
           title: `${teamName} cross 150`,
-          detail: `Reached ${runTotal} runs at Over ${ball.over}.${ball.deliveryInOver}.`,
+          detail: `Reached ${runTotal} runs at ${label}.`,
         });
       }
     } else {
@@ -109,9 +117,10 @@ export function extractKeyMoments(
           innings: 2,
           over: ball.over,
           deliveryInOver: ball.deliveryInOver,
+          ballLabel: label,
           kind: 'milestone',
           title: `${teamName} cross 50 in chase`,
-          detail: `Reached ${runTotal} runs at Over ${ball.over}.${ball.deliveryInOver}.`,
+          detail: `Reached ${runTotal} runs at ${label}.`,
         });
       }
       if (!inn2Crossed100 && runTotal >= 100) {
@@ -121,9 +130,10 @@ export function extractKeyMoments(
           innings: 2,
           over: ball.over,
           deliveryInOver: ball.deliveryInOver,
+          ballLabel: label,
           kind: 'milestone',
           title: `${teamName} cross 100 in chase`,
-          detail: `Reached ${runTotal} runs at Over ${ball.over}.${ball.deliveryInOver}.`,
+          detail: `Reached ${runTotal} runs at ${label}.`,
         });
       }
       if (!inn2Crossed150 && runTotal >= 150) {
@@ -133,9 +143,10 @@ export function extractKeyMoments(
           innings: 2,
           over: ball.over,
           deliveryInOver: ball.deliveryInOver,
+          ballLabel: label,
           kind: 'milestone',
           title: `${teamName} cross 150 in chase`,
-          detail: `Reached ${runTotal} runs at Over ${ball.over}.${ball.deliveryInOver}.`,
+          detail: `Reached ${runTotal} runs at ${label}.`,
         });
       }
     }
@@ -154,8 +165,9 @@ export function extractKeyMoments(
             innings: inn.innings,
             over: ov.over,
             deliveryInOver: lastBallOfOver.deliveryInOver,
+            ballLabel: `Over ${ov.over}`,
             kind: 'big_over',
-            title: `Big Over: ${ov.runs} runs in Inn ${inn.innings} Over ${ov.over}`,
+            title: `Big Over: ${ov.runs} runs in Inn ${inn.innings}, Over ${ov.over}`,
             detail: `${ov.wickets} wicket(s), outcomes: ${ov.outcomes.join(' ')}.`,
           });
         }
@@ -170,6 +182,7 @@ export function extractKeyMoments(
       innings: last.innings,
       over: last.over,
       deliveryInOver: last.deliveryInOver,
+      ballLabel: ballLabels[last.seq],
       kind: 'result',
       title: scoreboard.resultText,
       detail: `Final score verified across ${scoreboard.lastSeq} total cycle deliveries.`,
