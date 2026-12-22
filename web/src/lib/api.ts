@@ -29,6 +29,15 @@ export interface LeaderboardEntry {
   exactHits: number;
 }
 
+export interface ChatMessageRecord {
+  id: number;
+  matchId: string;
+  userId: number;
+  userName: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface AuthResponse {
   token: string;
   user: AuthUser;
@@ -139,5 +148,25 @@ export const api = {
   leaderboard: (matchId: string) =>
     request<{ leaderboard: LeaderboardEntry[] }>(
       `/api/matches/${encodeURIComponent(matchId)}/leaderboard`,
+    ),
+  chatHistory: (matchId: string) =>
+    request<{ messages: ChatMessageRecord[] }>(
+      `/api/matches/${encodeURIComponent(matchId)}/chat`,
+    ),
+  sendChat: (matchId: string, text: string) =>
+    request<{ message: ChatMessageRecord }>(
+      `/api/matches/${encodeURIComponent(matchId)}/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      },
+    ),
+  askMatch: (matchId: string, question: string) =>
+    request<{ answer: string }>(
+      `/api/matches/${encodeURIComponent(matchId)}/ask`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ question }),
+      },
     ),
 };

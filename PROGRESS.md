@@ -26,13 +26,14 @@
 - **Deployed on Render (`a2ba31f`):** Verified live `/api/matches/demo` advancing every 2.5 s with `openPrediction` and full cycle state (`HTTP 200`).
 - **Tests:** `tests/ws.reconnect.test.ts` (4/4 passing).
 
-### Phase 4 — Over Predictions & Live Leaderboard (`VERIFIED` locally; push pending)
-- **Status:** `VERIFIED` (`npm run typecheck`, `npm run build`, and all `8/8` Vitest files / `37/37` tests passing in `krikbuzz_test`).
-- **Implemented:** `src/engine/predictions.ts`, `src/routes/predictions.ts`, simulator automatic idempotent settlement + WS `leaderboard` broadcast, `PredictionPanel.tsx`, `LeaderboardPanel.tsx`.
-- **Tests:** `tests/predictions.test.ts` (`401`/`400`/`409` locked & duplicate, `10`/`3`/`0` scoring, idempotent double-settlement check).
+### Phase 4 — Over Predictions & Live Leaderboard (`VERIFIED`)
+- **Deployed on Render (`00b2bf7`):** Verified live `GET https://krikbuzz-live-yaj1.onrender.com/api/matches/demo/leaderboard` returning `HTTP 200`.
+- **Tests:** `tests/predictions.test.ts` (2/2 passing).
 
-### Phase 5 — Realtime Chat, Multilingual Moderation & Dual-Provider AI
-- **Status:** Pending
+### Phase 5 — Realtime Chat, Multilingual Moderation & Dual-Provider AI (`VERIFIED` locally; push pending)
+- **Status:** `VERIFIED` (`npm run typecheck`, `npm run build`, `11/11` Vitest files / `45/45` mocked-LLM tests passing in `krikbuzz_test`, plus 5 real Gemini/Groq smoke calls verifying 25-ball commentary batching, moderation, and Ask grounding).
+- **Implemented:** `src/ai/llm.ts`, `src/ai/moderation.ts`, `src/ai/commentary.ts`, `src/ai/seedCommentary.json` (25 pre-generated lines for `script-01`), `scripts/pregenerate-commentary.ts`, `src/ai/ask.ts`, `src/routes/chat.ts`, `src/routes/ask.ts`, `ChatPanel.tsx`, `AskPanel.tsx`.
+- **Tests:** `tests/moderation.test.ts` (3/3), `tests/ask.test.ts` (3/3), `tests/chat.commentary.contract.test.ts` (2/2).
 
 ### Phase 6 — Polish, Accessibility, Load Test & Deliverables
 - **Status:** Pending

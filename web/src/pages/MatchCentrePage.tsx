@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AskPanel } from '../components/AskPanel';
 import { BallFeed } from '../components/BallFeed';
+import { ChatPanel } from '../components/ChatPanel';
 import { LeaderboardPanel } from '../components/LeaderboardPanel';
 import { PredictionPanel } from '../components/PredictionPanel';
 import { Scoreboard } from '../components/Scoreboard';
@@ -7,6 +9,7 @@ import {
   api,
   ApiError,
   type AuthUser,
+  type ChatMessageRecord,
   type LeaderboardEntry,
   type MatchDetailResponse,
   type PredictionRecord,
@@ -14,7 +17,7 @@ import {
 import { deriveMatchScoreboard, type BallRecord } from '../lib/scoring';
 import { createMatchWsClient, type WsConnectionState } from '../lib/wsClient';
 
-type MatchTab = 'feed' | 'predict' | 'leaderboard';
+type MatchTab = 'feed' | 'predict' | 'leaderboard' | 'chat' | 'ask';
 
 interface MatchCentrePageProps {
   matchId: string;
@@ -38,6 +41,10 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [lbLoading, setLbLoading] = useState(true);
   const [lbError, setLbError] = useState<string | null>(null);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessageRecord[]>([]);
+  const [chatLoading, setChatLoading] = useState(true);
+  const [chatError, setChatError] = useState<string | null>(null);
 
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
@@ -67,15 +74,34 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       const res = await api.myPredictions(matchId);
       setPredictions(res.predictions);
     } catch {
-      // Keep UI usable if prediction history temporarily fails
+      // Keep existing state on transient error
     } finally {
       setPredLoading(false);
     }
   }, [matchId, user]);
 
+  const loadChat = useCallback(async () => {
+    setChatLoading(true);
+    setChatError(null);
+    try {
+      const res = await api.chatHistory(matchId);
+      setChatMessages(res.messages);
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : 'Unable to load chat');
+    } finally {
+      setChatLoading(false);
+    }
+  }, [matchId]);
+
+  const loadLeaderboardRef = useRef(loadLeaderboard);
+  const loadMyPredictionsRef = useRef(loadMyPredictions);
+  loadLeaderboardRef.current = loadLeaderboard;
+  loadMyPredictionsRef.current = loadMyPredictions;
+
   useEffect(() => {
     void loadLeaderboard();
-  }, [loadLeaderboard]);
+    void loadChat();
+  }, [loadLeaderboard, loadChat]);
 
   useEffect(() => {
     void loadMyPredictions();
@@ -137,7 +163,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 if (incoming.cycle > prevCycle) {
                   setScriptId(incoming.scriptId);
                   setBalls([incoming]);
-                  void loadMyPredictions();
+                  void loadMyPredictionsRef.current();
                   return incoming.cycle;
                 }
                 setBalls((prevBalls) => {
@@ -151,8 +177,13 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: msg.commentary } : b)),
               );
             } else if (msg.type === 'leaderboard') {
-              void loadLeaderboard();
-              void loadMyPredictions();
+              void loadLeaderboardRef.current();
+              void loadMyPredictionsRef.current();
+            } else if (msg.type === 'chat') {
+              setChatMessages((prev) => {
+                if (prev.some((m) => m.id === msg.message.id)) return prev;
+                return [...prev, msg.message].slice(-100);
+              });
             }
           },
         });
@@ -170,7 +201,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       wsClientRef.current?.close();
       wsClientRef.current = null;
     };
-  }, [matchId, loadLeaderboard, loadMyPredictions]);
+  }, [matchId]);
 
   const scoreboard = useMemo(() => {
     if (!matchMeta) return null;
@@ -269,47 +300,32 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       <div
         role="tablist"
         aria-label="Match centre panels"
-        className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-xs"
+        className="grid grid-cols-5 gap-1 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-[11px] sm:text-xs"
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'feed'}
-          onClick={() => setActiveTab('feed')}
-          className={`rounded-lg px-2 py-2 font-semibold transition ${
-            activeTab === 'feed'
-              ? 'bg-emerald-500 text-slate-950'
-              : 'text-slate-300 hover:bg-slate-800'
-          }`}
-        >
-          Feed ({balls.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'predict'}
-          onClick={() => setActiveTab('predict')}
-          className={`rounded-lg px-2 py-2 font-semibold transition ${
-            activeTab === 'predict'
-              ? 'bg-emerald-500 text-slate-950'
-              : 'text-slate-300 hover:bg-slate-800'
-          }`}
-        >
-          Predict (Ov {scoreboard.openPrediction.over})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'leaderboard'}
-          onClick={() => setActiveTab('leaderboard')}
-          className={`rounded-lg px-2 py-2 font-semibold transition ${
-            activeTab === 'leaderboard'
-              ? 'bg-emerald-500 text-slate-950'
-              : 'text-slate-300 hover:bg-slate-800'
-          }`}
-        >
-          Leaderboard
-        </button>
+        {(
+          [
+            ['feed', `Feed (${balls.length})`],
+            ['predict', `Ov ${scoreboard.openPrediction.over}`],
+            ['leaderboard', 'Board'],
+            ['chat', 'Chat'],
+            ['ask', 'Ask'],
+          ] as Array<[MatchTab, string]>
+        ).map(([tabKey, label]) => (
+          <button
+            key={tabKey}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tabKey}
+            onClick={() => setActiveTab(tabKey)}
+            className={`truncate rounded-lg px-1.5 py-2 font-semibold transition ${
+              activeTab === tabKey
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
       {activeTab === 'feed' && (
@@ -338,6 +354,26 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
           currentUserId={user?.id}
           onRefresh={() => void loadLeaderboard()}
         />
+      )}
+
+      {activeTab === 'chat' && (
+        <ChatPanel
+          matchId={matchId}
+          user={user}
+          messages={chatMessages}
+          loading={chatLoading}
+          error={chatError}
+          onSent={(msg) =>
+            setChatMessages((prev) =>
+              prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+            )
+          }
+          onRequireLogin={onRequireLogin}
+        />
+      )}
+
+      {activeTab === 'ask' && (
+        <AskPanel matchId={matchId} user={user} onRequireLogin={onRequireLogin} />
       )}
     </div>
   );
