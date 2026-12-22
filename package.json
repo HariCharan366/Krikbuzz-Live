@@ -21,6 +21,7 @@
     "test:watch": "vitest",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "demo": "tsx scripts/demo.ts",
     "loadtest": "tsx scripts/loadtest.ts",
     "pregen": "tsx scripts/pregenerate-commentary.ts"
   },

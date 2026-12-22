@@ -1,0 +1,368 @@
+openapi: 3.0.3
+info:
+  title: Krikbuzz Live API
+  version: 1.0.0
+  description: >
+    Real-time T20 cricket match centre REST API paired with WebSocket streaming
+    at `GET /ws?matchId={id}[&since={seq}]` (`type: "ball"`, monotonic integer `seq`).
+servers:
+  - url: https://krikbuzz-live-yaj1.onrender.com
+    description: Production Render deployment
+  - url: http://localhost:3000
+    description: Local development / npm run demo
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    AuthUser:
+      type: object
+      required: [id, email, name, role]
+      properties:
+        id: { type: integer }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { type: string, enum: [fan, admin] }
+
+    AuthResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token: { type: string }
+        user: { $ref: '#/components/schemas/AuthUser' }
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+
+paths:
+  /api/health:
+    get:
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Service alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, example: ok }
+
+  /api/health/db:
+    get:
+      summary: PostgreSQL readiness probe (SELECT 1)
+      responses:
+        '200':
+          description: Database reachable
+        '503':
+          description: Database unavailable
+
+  /api/auth/signup:
+    post:
+      summary: Create a fan account (ignores any role in request body)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 128 }
+                name: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        '201':
+          description: Created fan account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400': { description: Validation error }
+        '409': { description: Email already registered }
+
+  /api/auth/login:
+    post:
+      summary: Authenticate existing fan or admin (rate-limited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '400': { description: Validation error }
+        '401': { description: Invalid credentials }
+        '429': { description: Login rate limit exceeded }
+
+  /api/auth/me:
+    get:
+      summary: Return authenticated user profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Current user }
+        '401': { description: Missing or invalid JWT }
+
+  /api/matches:
+    get:
+      summary: List matches with derived live scoreboard
+      responses:
+        '200': { description: Match list }
+
+  /api/matches/{id}:
+    get:
+      summary: Get match metadata, derived scoreboard, and current-cycle balls
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Match snapshot }
+        '404': { description: Match not found }
+
+  /api/matches/{id}/balls:
+    get:
+      summary: Fetch every persisted ball strictly after since in ascending seq order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: since
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200': { description: Ascending array of balls }
+        '400': { description: Invalid since query parameter }
+        '404': { description: Match not found }
+
+  /api/matches/{id}/predictions:
+    post:
+      summary: Place over run-bucket prediction for the currently open next over
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [innings, over, bucket]
+              properties:
+                innings: { type: integer, enum: [1, 2] }
+                over: { type: integer, minimum: 1, maximum: 20 }
+                bucket: { type: string, enum: ['0-5', '6-10', '11+'] }
+      responses:
+        '201': { description: Prediction recorded }
+        '400': { description: Validation error }
+        '401': { description: Unauthenticated }
+        '404': { description: Match not found }
+        '409': { description: Over locked or duplicate prediction }
+    get:
+      summary: Get current user's predictions for current match cycle
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: User predictions }
+        '401': { description: Unauthenticated }
+
+  /api/matches/{id}/leaderboard:
+    get:
+      summary: Get live leaderboard with streaks, accuracy %, and Fan of the Over
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Ranked leaderboard }
+        '404': { description: Match not found }
+
+  /api/matches/{id}/chat:
+    get:
+      summary: Get recent match chat messages
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Recent chat messages }
+        '404': { description: Match not found }
+    post:
+      summary: Post moderated match chat message (max 5 messages / 10 s)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 400 }
+      responses:
+        '201': { description: Chat message stored and broadcast }
+        '400': { description: Validation error }
+        '401': { description: Unauthenticated }
+        '422': { description: Blocked by moderation policy }
+        '429': { description: Chat rate limit exceeded }
+        '503': { description: Non-critical load shed active }
+
+  /api/matches/{id}/ask:
+    post:
+      summary: Grounded natural-language stats Q&A constrained to typed server queries
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: { type: string, minLength: 1, maxLength: 300 }
+      responses:
+        '200':
+          description: Grounded answer or refusal when unsupported
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [answer]
+                properties:
+                  answer: { type: string }
+        '400': { description: Validation error }
+        '401': { description: Unauthenticated }
+        '404': { description: Match not found }
+        '503': { description: Non-critical load shed active }
+
+  /api/matches/{id}/simulate:
+    post:
+      summary: Advance simulator deliveries (admin role only, no pause)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action: { type: string, enum: [step, next_cycle], default: step }
+                count: { type: integer, minimum: 1, maximum: 12, default: 1 }
+      responses:
+        '200': { description: Persisted balls and updated scoreboard }
+        '400': { description: Validation error }
+        '401': { description: Unauthenticated }
+        '403': { description: Admin role required }
+        '404': { description: Match not found }
+
+  /api/matches/{id}/summary:
+    get:
+      summary: Code-verified 3-highlight summaries for completed innings (G2)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Innings summaries }
+        '404': { description: Match not found }
+        '503': { description: Non-critical load shed active }
+
+  /api/matches/{id}/insights:
+    get:
+      summary: Code-computed match situation analytics, win probability, and key moments
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Match insights }
+        '404': { description: Match not found }
+
+  /api/matches/{id}/reactions:
+    get:
+      summary: Fetch per-ball emoji reaction counts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Reaction map by seq }
+    post:
+      summary: Toggle per-ball emoji reaction (fire, clap, shock, six)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seq, emoji]
+              properties:
+                seq: { type: integer, minimum: 1 }
+                emoji: { type: string, enum: [fire, clap, shock, six] }
+      responses:
+        '200': { description: Updated ball reaction counts }
+        '400': { description: Invalid input }
+        '401': { description: Unauthenticated }
+        '404': { description: Ball or match not found }
+        '429': { description: Reaction rate limit exceeded }
+
+  /api/metrics:
+    get:
+      summary: Admin runtime metrics (WS connections, broadcast latency, LLM queue depth, load shed)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Runtime metrics snapshot }
+        '401': { description: Unauthenticated }
+        '403': { description: Admin role required }
