@@ -3,6 +3,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { getPool } from '../db/pool.js';
 import { mapBallRow, type DbBallRow } from '../engine/simulator.js';
 import type { BallRecord } from '../engine/types.js';
+import { defaultMetrics } from '../lib/metrics.js';
 import type { MatchBroadcastBus } from './pubsub.js';
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
@@ -312,6 +313,10 @@ export function attachWebSocketHub(
   return {
     wss,
     broadcastBall: (ball: BallRecord) => {
+      const createdMs = Date.parse(ball.createdAt);
+      if (Number.isFinite(createdMs)) {
+        defaultMetrics.recordBroadcastLatency(Date.now() - createdMs);
+      }
       deliverBallLocally(ball);
       if (broadcastBus && broadcastBus.mode === 'redis') {
         void broadcastBus

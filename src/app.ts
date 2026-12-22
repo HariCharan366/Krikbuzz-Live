@@ -5,11 +5,13 @@ import type { LlmClient } from './ai/llm.js';
 import { config } from './config.js';
 import { defaultSimulator, type MatchSimulator } from './engine/simulator.js';
 import { errorHandler } from './middleware/error.js';
+import { createLoadShedder, type LoadShedder } from './middleware/loadShed.js';
 import { createAskRouter } from './routes/ask.js';
 import { authRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
 import { healthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { createMetricsRouter } from './routes/metrics.js';
 import { predictionsRouter } from './routes/predictions.js';
 import { createSummaryRouter } from './routes/summary.js';
 import type { WebSocketHub } from './ws/hub.js';
@@ -18,6 +20,7 @@ export interface CreateAppOptions {
   simulator?: MatchSimulator;
   wsHub?: WebSocketHub;
   llm?: LlmClient;
+  loadShedder?: LoadShedder;
 }
 
 export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions = defaultSimulator) {
@@ -79,6 +82,24 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
   app.use('/api', authRouter);
   app.use('/api', createMatchesRouter(simulator));
   app.use('/api', predictionsRouter);
+  app.use(
+    '/api',
+    createMetricsRouter({
+      wsHub: options.wsHub,
+      llm: options.llm,
+      loadShedder: options.loadShedder,
+    }),
+  );
+
+  // Protect live feed first: only optional AI/secondary endpoints shed under heavy load
+  if (options.loadShedder) {
+    app.post('/api/matches/:id/ask', options.loadShedder.protectLiveFeedMiddleware);
+    app.get('/api/matches/:id/summary', options.loadShedder.protectLiveFeedMiddleware);
+    app.post('/api/matches/:id/chat', options.loadShedder.protectLiveFeedMiddleware);
+  } else {
+    void createLoadShedder;
+  }
+
   app.use('/api', createChatRouter({ wsHub: options.wsHub, llm: options.llm }));
   app.use('/api', createAskRouter({ llm: options.llm }));
   app.use('/api', createSummaryRouter({ llm: options.llm }));

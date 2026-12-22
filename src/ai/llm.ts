@@ -20,21 +20,35 @@ export interface LlmTextResponse {
   text: string;
 }
 
+export interface LlmQueueDepthSnapshot {
+  geminiPending: number;
+  groqPending: number;
+  total: number;
+  geminiInCooldown: boolean;
+  groqInCooldown: boolean;
+}
+
 export interface LlmClient {
   isConfigured(role: LlmRole): boolean;
   complete(req: LlmTextRequest): Promise<LlmTextResponse | null>;
+  getQueueDepth?: () => LlmQueueDepthSnapshot;
 }
 
 class ProviderRunner {
   readonly name: LlmProviderName;
   private readonly minSpacingMs: number;
   private queue: Promise<unknown> = Promise.resolve();
+  private pendingCount = 0;
   private lastCallAt = 0;
   private cooldownUntil = 0;
 
   constructor(name: LlmProviderName, rpm: number) {
     this.name = name;
     this.minSpacingMs = Math.max(250, Math.ceil(60_000 / Math.max(1, rpm)));
+  }
+
+  getPendingCount(): number {
+    return this.pendingCount;
   }
 
   isInCooldown(): boolean {
@@ -51,6 +65,7 @@ class ProviderRunner {
   }
 
   async run(task: () => Promise<string>, timeoutMs: number): Promise<string> {
+    this.pendingCount += 1;
     const execution = this.queue.then(async () => {
       if (this.isInCooldown()) {
         throw new Error(`${this.name} in 429 cooldown`);
@@ -86,8 +101,11 @@ class ProviderRunner {
       throw lastErr;
     });
 
-    this.queue = execution.catch(() => {});
-    return execution;
+    const settled = execution.finally(() => {
+      this.pendingCount = Math.max(0, this.pendingCount - 1);
+    });
+    this.queue = settled.catch(() => {});
+    return settled;
   }
 }
 
@@ -162,6 +180,17 @@ export function createLlmClient(): LlmClient {
     isConfigured(role: LlmRole): boolean {
       const order = orderedProviders(role);
       return order.some((p) => (p === 'gemini' ? Boolean(geminiClient) : Boolean(groqClient)));
+    },
+    getQueueDepth(): LlmQueueDepthSnapshot {
+      const geminiPending = geminiRunner.getPendingCount();
+      const groqPending = groqRunner.getPendingCount();
+      return {
+        geminiPending,
+        groqPending,
+        total: geminiPending + groqPending,
+        geminiInCooldown: geminiRunner.isInCooldown(),
+        groqInCooldown: groqRunner.isInCooldown(),
+      };
     },
     async complete(req: LlmTextRequest): Promise<LlmTextResponse | null> {
       const timeoutMs = req.timeoutMs ?? config.ai.timeoutMs;

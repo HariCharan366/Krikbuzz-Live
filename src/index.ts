@@ -5,9 +5,11 @@ import { computeInningsSummaryFacts, generateInningsSummary } from './ai/summary
 import { createApp } from './app.js';
 import { config } from './config.js';
 import { runMigrations } from './db/migrate.js';
-import { closePool, getPool } from './db/pool.js';
+import { closePool, getPool, withDbRetry } from './db/pool.js';
 import { seedDatabase } from './db/seed.js';
 import { defaultSimulator } from './engine/simulator.js';
+import { logger } from './lib/logger.js';
+import { createLoadShedder } from './middleware/loadShed.js';
 import { attachWebSocketHub } from './ws/hub.js';
 import {
   createLocalBroadcastBus,
@@ -16,24 +18,28 @@ import {
 } from './ws/pubsub.js';
 
 async function ensureBootstrapped(): Promise<void> {
-  await runMigrations();
+  await withDbRetry(async () => {
+    await runMigrations();
 
-  // Render Free Tier has no interactive shell; seed idempotently if empty on first boot
-  const pool = getPool();
-  const res = await pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
-  if (Number(res.rows[0]?.count ?? '0') === 0) {
-    await seedDatabase();
-    console.log('[boot] Seeded initial admin, fan, and demo match');
-  } else {
-    await pool.query(
-      `INSERT INTO matches (id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq)
-       VALUES ('demo', 'Mumbai Mavericks vs Chennai Chargers', 'Mumbai Mavericks', 'Chennai Chargers', 'live', 1, 'script-01', 0)
-       ON CONFLICT (id) DO NOTHING`,
-    );
-  }
+    // Render Free Tier has no interactive shell; seed idempotently if empty on first boot
+    const pool = getPool();
+    const res = await pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
+    if (Number(res.rows[0]?.count ?? '0') === 0) {
+      await seedDatabase();
+      logger.info('boot', 'Seeded initial admin, fan, and demo match');
+    } else {
+      await pool.query(
+        `INSERT INTO matches (id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq)
+         VALUES ('demo', 'Mumbai Mavericks vs Chennai Chargers', 'Mumbai Mavericks', 'Chennai Chargers', 'live', 1, 'script-01', 0)
+         ON CONFLICT (id) DO NOTHING`,
+      );
+    }
+  });
 
   await loadBundledSeedCommentary().catch((err) => {
-    console.warn('[boot] Optional seed commentary load skipped:', err);
+    logger.warn('boot', 'Optional seed commentary load skipped', {
+      error: err instanceof Error ? err.message : String(err),
+    });
   });
 }
 
@@ -44,18 +50,23 @@ async function main(): Promise<void> {
   if (config.redisUrl) {
     try {
       broadcastBus = await createRedisBroadcastBus(config.redisUrl);
-      console.log('[redis] Pub/sub broadcast bus connected');
+      logger.info('redis', 'Pub/sub broadcast bus connected');
     } catch (err) {
-      console.warn(
-        '[redis] Failed to connect to REDIS_URL, falling back to local broadcast bus:',
-        err instanceof Error ? err.message : String(err),
-      );
+      logger.warn('redis', 'Failed to connect to REDIS_URL, falling back to local bus', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
+  const loadShedder = createLoadShedder();
   const server = http.createServer();
   const wsHub = attachWebSocketHub(server, { broadcastBus });
-  const app = createApp({ simulator: defaultSimulator, wsHub, llm: defaultLlmClient });
+  const app = createApp({
+    simulator: defaultSimulator,
+    wsHub,
+    llm: defaultLlmClient,
+    loadShedder,
+  });
   server.on('request', app);
 
   defaultSimulator.onBallPersisted((ball, scoreboard, leaderboardUpdated) => {
@@ -88,7 +99,7 @@ async function main(): Promise<void> {
 
   await new Promise<void>((resolve) => {
     server.listen(config.port, () => {
-      console.log(`[server] Listening on port ${config.port} (${config.nodeEnv})`);
+      logger.info('server', `Listening on port ${config.port} (${config.nodeEnv})`);
       resolve();
     });
   });
@@ -99,8 +110,9 @@ async function main(): Promise<void> {
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`[server] ${signal} received, shutting down cleanly...`);
+    logger.info('server', `${signal} received, shutting down cleanly...`);
 
+    loadShedder.close();
     await defaultSimulator.stop();
     await wsHub.close();
     await broadcastBus.close();

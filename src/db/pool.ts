@@ -63,6 +63,27 @@ export async function createDedicatedClient(): Promise<pg.Client> {
   return client;
 }
 
+export async function withDbRetry<T>(
+  operation: () => Promise<T>,
+  options: { maxAttempts?: number; baseDelayMs?: number } = {},
+): Promise<T> {
+  const maxAttempts = options.maxAttempts ?? 4;
+  const baseDelayMs = options.baseDelayMs ?? 400;
+  let lastErr: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxAttempts) break;
+      const delayMs = baseDelayMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 100);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 export async function closePool(): Promise<void> {
   if (poolInstance) {
     const p = poolInstance;
