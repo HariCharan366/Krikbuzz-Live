@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  getFanOfTheOver,
   getMatchLeaderboard,
   getUserMatchPredictions,
   placePrediction,
@@ -37,6 +38,9 @@ predictionsRouter.get('/matches/:id/predictions', requireAuth, async (req, res) 
 
 predictionsRouter.get('/matches/:id/leaderboard', async (req, res) => {
   const matchId = String(req.params.id);
-  const leaderboard = await getMatchLeaderboard(matchId);
-  res.status(200).json({ leaderboard });
+  const [leaderboard, fanOfTheOver] = await Promise.all([
+    getMatchLeaderboard(matchId),
+    getFanOfTheOver(matchId),
+  ]);
+  res.status(200).json({ leaderboard, fanOfTheOver });
 });

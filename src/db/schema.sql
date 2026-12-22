@@ -91,3 +91,15 @@ CREATE TABLE IF NOT EXISTS ai_commentary_cache (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (script_id, ball_key)
 );
+
+CREATE TABLE IF NOT EXISTS ball_reactions (
+  id SERIAL PRIMARY KEY,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  emoji TEXT NOT NULL CHECK (emoji IN ('fire', 'clap', 'shock', 'six')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (match_id, seq, user_id, emoji)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reactions_match_seq ON ball_reactions (match_id, seq);

@@ -26,6 +26,18 @@ export interface LeaderboardEntry {
   totalPoints: number;
   predictionsCount: number;
   exactHits: number;
+  accuracyPct: number;
+  currentStreak: number;
+}
+
+export interface FanOfTheOver {
+  userId: number;
+  name: string;
+  cycle: number;
+  innings: 1 | 2;
+  over: number;
+  bucket: PredictionBucket;
+  points: number;
 }
 
 export function calculateBucketPoints(
@@ -286,14 +298,96 @@ export async function getMatchLeaderboard(matchId: string): Promise<LeaderboardE
     [matchId],
   );
 
-  return res.rows.map((r, idx) => ({
-    rank: idx + 1,
-    userId: Number(r.user_id),
-    name: r.name,
-    totalPoints: Number(r.total_points),
-    predictionsCount: Number(r.predictions_count),
-    exactHits: Number(r.exact_hits),
-  }));
+  const userIds = res.rows.map((r) => Number(r.user_id));
+  const streakByUser = new Map<number, number>();
+  if (userIds.length > 0) {
+    const settledRows = await pool.query<{ user_id: number; points: number }>(
+      `SELECT user_id, COALESCE(points, 0)::int AS points
+       FROM predictions
+       WHERE match_id = $1 AND settled_at IS NOT NULL AND user_id = ANY($2::int[])
+       ORDER BY user_id ASC, cycle DESC, innings DESC, over_num DESC, id DESC`,
+      [matchId, userIds],
+    );
+    const broken = new Set<number>();
+    for (const row of settledRows.rows) {
+      const uid = Number(row.user_id);
+      if (broken.has(uid)) continue;
+      if (Number(row.points) > 0) {
+        streakByUser.set(uid, (streakByUser.get(uid) ?? 0) + 1);
+      } else {
+        broken.add(uid);
+      }
+    }
+  }
+
+  return res.rows.map((r, idx) => {
+    const uid = Number(r.user_id);
+    const count = Number(r.predictions_count);
+    const exact = Number(r.exact_hits);
+    return {
+      rank: idx + 1,
+      userId: uid,
+      name: r.name,
+      totalPoints: Number(r.total_points),
+      predictionsCount: count,
+      exactHits: exact,
+      accuracyPct: count > 0 ? Math.round((exact / count) * 100) : 0,
+      currentStreak: streakByUser.get(uid) ?? 0,
+    };
+  });
+}
+
+export async function getFanOfTheOver(matchId: string): Promise<FanOfTheOver | null> {
+  const pool = getPool();
+  const latestOverRes = await pool.query<{
+    cycle: number;
+    innings: number;
+    over_num: number;
+  }>(
+    `SELECT cycle, innings, over_num
+     FROM predictions
+     WHERE match_id = $1 AND settled_at IS NOT NULL
+     ORDER BY cycle DESC, innings DESC, over_num DESC
+     LIMIT 1`,
+    [matchId],
+  );
+  const latest = latestOverRes.rows[0];
+  if (!latest) return null;
+
+  const winnerRes = await pool.query<{
+    user_id: number;
+    name: string;
+    cycle: number;
+    innings: number;
+    over_num: number;
+    bucket: PredictionBucket;
+    points: number;
+  }>(
+    `SELECT p.user_id, u.name, p.cycle, p.innings, p.over_num, p.bucket, COALESCE(p.points, 0)::int AS points
+     FROM predictions p
+     JOIN users u ON u.id = p.user_id
+     WHERE p.match_id = $1
+       AND p.cycle = $2
+       AND p.innings = $3
+       AND p.over_num = $4
+       AND p.settled_at IS NOT NULL
+       AND p.points > 0
+     ORDER BY p.points DESC, p.created_at ASC, p.id ASC
+     LIMIT 1`,
+    [matchId, latest.cycle, latest.innings, latest.over_num],
+  );
+  const winner = winnerRes.rows[0];
+  if (!winner) return null;
+
+  return {
+    userId: Number(winner.user_id),
+    name: winner.name,
+    cycle: Number(winner.cycle),
+    innings: Number(winner.innings) as 1 | 2,
+    over: Number(winner.over_num),
+    bucket: winner.bucket,
+    points: Number(winner.points),
+  };
 }
 
 export async function getUserMatchPredictions(

@@ -13,6 +13,7 @@ import { healthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { createMetricsRouter } from './routes/metrics.js';
 import { predictionsRouter } from './routes/predictions.js';
+import { createReactionsRouter } from './routes/reactions.js';
 import { createSummaryRouter } from './routes/summary.js';
 import type { WebSocketHub } from './ws/hub.js';
 
@@ -96,6 +97,7 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
     app.post('/api/matches/:id/ask', options.loadShedder.protectLiveFeedMiddleware);
     app.get('/api/matches/:id/summary', options.loadShedder.protectLiveFeedMiddleware);
     app.post('/api/matches/:id/chat', options.loadShedder.protectLiveFeedMiddleware);
+    app.post('/api/matches/:id/reactions', options.loadShedder.protectLiveFeedMiddleware);
   } else {
     void createLoadShedder;
   }
@@ -103,6 +105,7 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
   app.use('/api', createChatRouter({ wsHub: options.wsHub, llm: options.llm }));
   app.use('/api', createAskRouter({ llm: options.llm }));
   app.use('/api', createSummaryRouter({ llm: options.llm }));
+  app.use('/api', createReactionsRouter({ wsHub: options.wsHub }));
 
   // Ensure unknown API routes always return JSON 404 instead of SPA HTML
   app.use('/api', (_req, res) => {
