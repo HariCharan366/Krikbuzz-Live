@@ -39,7 +39,13 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 px-3 py-4 text-slate-100 sm:px-6">
+    <div className="min-h-screen overflow-x-hidden bg-slate-950 px-3 py-4 text-slate-100 sm:px-6">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-emerald-500 focus:px-3 focus:py-2 focus:text-xs focus:font-bold focus:text-slate-950"
+      >
+        Skip to match centre
+      </a>
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
         <header className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/95 px-4 py-3">
           <div className="min-w-0">
@@ -96,7 +102,7 @@ export function App() {
           </nav>
         </header>
 
-        <main>
+        <main id="main-content" tabIndex={-1} className="focus:outline-none">
           {bootLoading ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-center text-sm text-slate-400">
               Loading session...

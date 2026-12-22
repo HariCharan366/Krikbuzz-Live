@@ -246,9 +246,16 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     return (
       <div
         role="alert"
-        className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-sm text-rose-200"
+        className="space-y-3 rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-sm text-rose-200"
       >
-        {error ?? 'Match data unavailable'}
+        <p>{error ?? 'Match data unavailable'}</p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -300,6 +307,17 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       <div
         role="tablist"
         aria-label="Match centre panels"
+        onKeyDown={(e) => {
+          const order: MatchTab[] = ['feed', 'predict', 'leaderboard', 'chat', 'ask'];
+          const curIdx = order.indexOf(activeTab);
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            setActiveTab(order[(curIdx + 1) % order.length]);
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            setActiveTab(order[(curIdx - 1 + order.length) % order.length]);
+          }
+        }}
         className="grid grid-cols-5 gap-1 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-[11px] sm:text-xs"
       >
         {(
@@ -313,9 +331,11 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         ).map(([tabKey, label]) => (
           <button
             key={tabKey}
+            id={`tab-${tabKey}`}
             type="button"
             role="tab"
             aria-selected={activeTab === tabKey}
+            aria-controls={`panel-${tabKey}`}
             onClick={() => setActiveTab(tabKey)}
             className={`truncate rounded-lg px-1.5 py-2 font-semibold transition ${
               activeTab === tabKey
@@ -329,51 +349,64 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       </div>
 
       {activeTab === 'feed' && (
-        <section aria-label="Ball by ball commentary feed">
+        <section
+          id="panel-feed"
+          role="tabpanel"
+          aria-labelledby="tab-feed"
+          aria-label="Ball by ball commentary feed"
+        >
           <BallFeed balls={balls} />
         </section>
       )}
 
       {activeTab === 'predict' && (
-        <PredictionPanel
-          matchId={matchId}
-          user={user}
-          openPrediction={scoreboard.openPrediction}
-          predictions={predictions}
-          loading={predLoading}
-          onPredicted={() => void loadMyPredictions()}
-          onRequireLogin={onRequireLogin}
-        />
+        <div id="panel-predict" role="tabpanel" aria-labelledby="tab-predict">
+          <PredictionPanel
+            matchId={matchId}
+            user={user}
+            openPrediction={scoreboard.openPrediction}
+            predictions={predictions}
+            loading={predLoading}
+            onPredicted={() => void loadMyPredictions()}
+            onRequireLogin={onRequireLogin}
+          />
+        </div>
       )}
 
       {activeTab === 'leaderboard' && (
-        <LeaderboardPanel
-          entries={leaderboard}
-          loading={lbLoading}
-          error={lbError}
-          currentUserId={user?.id}
-          onRefresh={() => void loadLeaderboard()}
-        />
+        <div id="panel-leaderboard" role="tabpanel" aria-labelledby="tab-leaderboard">
+          <LeaderboardPanel
+            entries={leaderboard}
+            loading={lbLoading}
+            error={lbError}
+            currentUserId={user?.id}
+            onRefresh={() => void loadLeaderboard()}
+          />
+        </div>
       )}
 
       {activeTab === 'chat' && (
-        <ChatPanel
-          matchId={matchId}
-          user={user}
-          messages={chatMessages}
-          loading={chatLoading}
-          error={chatError}
-          onSent={(msg) =>
-            setChatMessages((prev) =>
-              prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
-            )
-          }
-          onRequireLogin={onRequireLogin}
-        />
+        <div id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+          <ChatPanel
+            matchId={matchId}
+            user={user}
+            messages={chatMessages}
+            loading={chatLoading}
+            error={chatError}
+            onSent={(msg) =>
+              setChatMessages((prev) =>
+                prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+              )
+            }
+            onRequireLogin={onRequireLogin}
+          />
+        </div>
       )}
 
       {activeTab === 'ask' && (
-        <AskPanel matchId={matchId} user={user} onRequireLogin={onRequireLogin} />
+        <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask">
+          <AskPanel matchId={matchId} user={user} onRequireLogin={onRequireLogin} />
+        </div>
       )}
     </div>
   );

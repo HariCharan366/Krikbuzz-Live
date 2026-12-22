@@ -20,7 +20,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:migrate": "tsx src/db/migrate.ts",
-    "db:seed": "tsx src/db/seed.ts"
+    "db:seed": "tsx src/db/seed.ts",
+    "loadtest": "tsx scripts/loadtest.ts",
+    "pregen": "tsx scripts/pregenerate-commentary.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
