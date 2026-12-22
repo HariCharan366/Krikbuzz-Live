@@ -30,14 +30,10 @@ export function getPool(): pg.Pool {
   const pool = new Pool({
     connectionString: target.connectionString,
     ssl: target.ssl,
+    options: `-c search_path=${safeSchema}`,
     max: 8,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-  });
-
-  // Isolate every borrowed connection strictly to the configured schema (no public fallback)
-  pool.on('connect', (client) => {
-    void client.query(`SET search_path TO "${safeSchema}"`);
   });
 
   pool.on('error', (err) => {
@@ -59,11 +55,11 @@ export async function createDedicatedClient(): Promise<pg.Client> {
   const client = new Client({
     connectionString: target.connectionString,
     ssl: target.ssl,
+    options: `-c search_path=${safeSchema}`,
     connectionTimeoutMillis: 10_000,
   });
 
   await client.connect();
-  await client.query(`SET search_path TO "${safeSchema}"`);
   return client;
 }
 
