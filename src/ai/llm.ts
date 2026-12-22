@@ -146,7 +146,7 @@ export function createLlmClient(): LlmClient {
         ],
         temperature: req.temperature ?? 0.2,
         // Reasoning models like gpt-oss-20b need headroom for thinking + final JSON
-        max_tokens: Math.max(req.maxTokens ?? 1024, 1024),
+        max_tokens: Math.max(req.maxTokens ?? 1024, req.role === 'batch' ? 4096 : 1024),
         ...(req.jsonMode ? { response_format: { type: 'json_object' } } : {}),
       });
       return (completion.choices[0]?.message?.content ?? '').trim();

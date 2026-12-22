@@ -11,6 +11,7 @@ import { createChatRouter } from './routes/chat.js';
 import { healthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { predictionsRouter } from './routes/predictions.js';
+import { createSummaryRouter } from './routes/summary.js';
 import type { WebSocketHub } from './ws/hub.js';
 
 export interface CreateAppOptions {
@@ -35,6 +36,7 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
   app.use('/api', predictionsRouter);
   app.use('/api', createChatRouter({ wsHub: options.wsHub, llm: options.llm }));
   app.use('/api', createAskRouter({ llm: options.llm }));
+  app.use('/api', createSummaryRouter({ llm: options.llm }));
 
   // Ensure unknown API routes always return JSON 404 instead of SPA HTML
   app.use('/api', (_req, res) => {

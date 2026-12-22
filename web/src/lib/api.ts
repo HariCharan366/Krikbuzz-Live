@@ -38,6 +38,23 @@ export interface ChatMessageRecord {
   createdAt: string;
 }
 
+export interface InningsSummary {
+  matchId: string;
+  cycle: number;
+  innings: 1 | 2;
+  battingTeam: string;
+  bowlingTeam: string;
+  scoreLine: string;
+  highlights: [string, string, string];
+  facts: {
+    runs: number;
+    wickets: number;
+    overs: string;
+    runRateText: string;
+  };
+  source: 'llm' | 'template';
+}
+
 export interface AuthResponse {
   token: string;
   user: AuthUser;
@@ -168,5 +185,9 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ question }),
       },
+    ),
+  matchSummary: (matchId: string) =>
+    request<{ matchId: string; cycle: number; summaries: InningsSummary[] }>(
+      `/api/matches/${encodeURIComponent(matchId)}/summary`,
     ),
 };
