@@ -204,4 +204,69 @@ describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
       await new Promise<void>((resolve) => server2.close(() => resolve()));
     }
   });
+
+  it('disconnects 20 clients mid-match, reconnects concurrently during live ball arrival, with zero gaps or duplicates', async () => {
+    await simulator.stepMatch('demo', 2, 'step'); // seq 1, 2
+
+    const clientsCount = 20;
+    const seenByClient = Array.from({ length: clientsCount }, () => [] as number[]);
+
+    // Phase A: 20 clients receive seq 1..2, then disconnect
+    await Promise.all(
+      seenByClient.map(
+        (seen) =>
+          new Promise<void>((resolve, reject) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo`);
+            ws.on('message', (raw) => {
+              const msg = JSON.parse(String(raw)) as BallFrame;
+              if (msg.type === 'ball') {
+                seen.push(msg.seq);
+                if (msg.seq === 2) {
+                  ws.close();
+                  resolve();
+                }
+              }
+            });
+            ws.on('error', reject);
+          }),
+      ),
+    );
+
+    // Missed while disconnected: seq 3, 4
+    await simulator.stepMatch('demo', 2, 'step');
+
+    // Phase B: Reconnect all 20 concurrently with ?since=2 WHILE seq 5, 6 arrive mid-replay
+    const reconnectPromises = seenByClient.map(
+      (seen) =>
+        new Promise<void>((resolve, reject) => {
+          const lastSeq = seen[seen.length - 1];
+          const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=${lastSeq}`);
+          const timer = setTimeout(() => reject(new Error('Client reconnect timed out')), 8000);
+          ws.on('message', (raw) => {
+            const msg = JSON.parse(String(raw)) as BallFrame;
+            if (msg.type === 'ball') {
+              seen.push(msg.seq);
+              if (seen.length === 6) {
+                clearTimeout(timer);
+                ws.close();
+                resolve();
+              }
+            }
+          });
+          ws.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        }),
+    );
+
+    await new Promise((r) => setTimeout(r, 15));
+    const stepPromise = simulator.stepMatch('demo', 2, 'step'); // seq 5, 6
+
+    await Promise.all([stepPromise, ...reconnectPromises]);
+
+    for (const seqs of seenByClient) {
+      expect(seqs).toEqual([1, 2, 3, 4, 5, 6]);
+    }
+  });
 });

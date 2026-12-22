@@ -86,7 +86,7 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Virat Fan"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
             />
           </div>
         )}
@@ -103,7 +103,7 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="fan@krikbuzz.live"
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
           />
         </div>
 
@@ -119,7 +119,7 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
           />
         </div>
 

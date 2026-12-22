@@ -105,7 +105,7 @@ export function ChatPanel({
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 placeholder="Say something about the match..."
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
               />
               <button
                 type="submit"

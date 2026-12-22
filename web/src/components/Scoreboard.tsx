@@ -136,7 +136,7 @@ export function Scoreboard({ scoreboard, wsState }: ScoreboardProps) {
               </div>
             </>
           ) : (
-            <p className="text-slate-500">Waiting for first delivery...</p>
+            <p className="text-slate-400">Waiting for first delivery...</p>
           )}
         </div>
 
@@ -170,7 +170,7 @@ export function Scoreboard({ scoreboard, wsState }: ScoreboardProps) {
               </div>
             </>
           ) : (
-            <p className="text-slate-500">No balls bowled yet</p>
+            <p className="text-slate-400">No balls bowled yet</p>
           )}
         </div>
       </div>
