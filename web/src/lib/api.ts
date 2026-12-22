@@ -1,3 +1,5 @@
+import type { BallRecord, MatchScoreboard, MatchSummary } from './scoring';
+
 export interface AuthUser {
   id: number;
   email: string;
@@ -8,6 +10,21 @@ export interface AuthUser {
 export interface AuthResponse {
   token: string;
   user: AuthUser;
+}
+
+export interface MatchDetailResponse {
+  match: {
+    id: string;
+    title: string;
+    teamA: string;
+    teamB: string;
+    status: 'live' | 'completed';
+    currentCycle: number;
+    currentScriptId: string;
+    lastSeq: number;
+  };
+  scoreboard: MatchScoreboard;
+  balls: BallRecord[];
 }
 
 const TOKEN_STORAGE_KEY = 'krikbuzz_token';
@@ -72,5 +89,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   me: () => request<{ user: AuthUser }>('/api/auth/me'),
-  adminCheck: () => request<{ status: string; user: AuthUser }>('/api/auth/admin-check'),
+  matches: () => request<{ matches: MatchSummary[] }>('/api/matches'),
+  matchDetail: (matchId: string) => request<MatchDetailResponse>(`/api/matches/${encodeURIComponent(matchId)}`),
+  simulate: (matchId: string, body: { action?: 'step' | 'next_cycle'; count?: number } = {}) =>
+    request<{ balls: BallRecord[]; scoreboard: MatchScoreboard }>(
+      `/api/matches/${encodeURIComponent(matchId)}/simulate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
 };
