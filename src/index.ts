@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { dispatchCommentaryForBall, loadBundledSeedCommentary } from './ai/commentary.js';
 import { defaultLlmClient } from './ai/llm.js';
+import { computeInningsSummaryFacts, generateInningsSummary } from './ai/summary.js';
 import { createApp } from './app.js';
 import { config } from './config.js';
 import { runMigrations } from './db/migrate.js';
@@ -8,6 +9,11 @@ import { closePool, getPool } from './db/pool.js';
 import { seedDatabase } from './db/seed.js';
 import { defaultSimulator } from './engine/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
+import {
+  createLocalBroadcastBus,
+  createRedisBroadcastBus,
+  type MatchBroadcastBus,
+} from './ws/pubsub.js';
 
 async function ensureBootstrapped(): Promise<void> {
   await runMigrations();
@@ -34,12 +40,25 @@ async function ensureBootstrapped(): Promise<void> {
 async function main(): Promise<void> {
   await ensureBootstrapped();
 
+  let broadcastBus: MatchBroadcastBus = createLocalBroadcastBus();
+  if (config.redisUrl) {
+    try {
+      broadcastBus = await createRedisBroadcastBus(config.redisUrl);
+      console.log('[redis] Pub/sub broadcast bus connected');
+    } catch (err) {
+      console.warn(
+        '[redis] Failed to connect to REDIS_URL, falling back to local broadcast bus:',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
   const server = http.createServer();
-  const wsHub = attachWebSocketHub(server);
+  const wsHub = attachWebSocketHub(server, { broadcastBus });
   const app = createApp({ simulator: defaultSimulator, wsHub, llm: defaultLlmClient });
   server.on('request', app);
 
-  defaultSimulator.onBallPersisted((ball, _scoreboard, leaderboardUpdated) => {
+  defaultSimulator.onBallPersisted((ball, scoreboard, leaderboardUpdated) => {
     // 1. Broadcast ball immediately; never block on AI commentary
     wsHub.broadcastBall(ball);
     if (leaderboardUpdated) {
@@ -49,6 +68,22 @@ async function main(): Promise<void> {
     void dispatchCommentaryForBall(ball, wsHub, defaultLlmClient).catch((err) => {
       console.warn('[commentary] Async dispatch error:', err);
     });
+    // 3. Dispatch grounded 3-highlight innings summary when an innings completes
+    if (
+      (ball.innings === 1 && scoreboard.innings1.isComplete) ||
+      (ball.innings === 2 && scoreboard.innings2?.isComplete)
+    ) {
+      const facts = computeInningsSummaryFacts(scoreboard, ball.innings);
+      if (facts) {
+        void generateInningsSummary(ball.matchId, ball.cycle, facts, defaultLlmClient)
+          .then((summary) => {
+            wsHub.broadcastToMatch(ball.matchId, { type: 'innings_summary', summary });
+          })
+          .catch((err) => {
+            console.warn('[summary] Async innings summary error:', err);
+          });
+      }
+    }
   });
 
   await new Promise<void>((resolve) => {
@@ -68,6 +103,7 @@ async function main(): Promise<void> {
 
     await defaultSimulator.stop();
     await wsHub.close();
+    await broadcastBus.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await closePool();
     process.exit(0);

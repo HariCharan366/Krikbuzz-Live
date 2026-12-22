@@ -3,6 +3,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { getPool } from '../db/pool.js';
 import { mapBallRow, type DbBallRow } from '../engine/simulator.js';
 import type { BallRecord } from '../engine/types.js';
+import type { MatchBroadcastBus } from './pubsub.js';
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_MAX_WS_BUFFERED_BYTES = 128 * 1024;
@@ -27,6 +28,7 @@ interface ClientEntry {
 export interface WebSocketHubOptions {
   heartbeatIntervalMs?: number;
   maxBufferedBytes?: number;
+  broadcastBus?: MatchBroadcastBus;
 }
 
 export interface WebSocketHub {
@@ -53,10 +55,45 @@ export function attachWebSocketHub(
 ): WebSocketHub {
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_WS_BUFFERED_BYTES;
+  const broadcastBus = options.broadcastBus;
 
   const wss = new WebSocketServer({ noServer: true });
   const rooms = new Map<string, Set<ClientEntry>>();
   let isClosed = false;
+
+  function deliverBallLocally(ball: BallRecord): void {
+    const set = rooms.get(ball.matchId);
+    if (!set || set.size === 0) return;
+    const serialized = JSON.stringify({ type: 'ball', ...ball });
+    for (const entry of set) {
+      dispatchFrame(entry, { seq: ball.seq, serialized });
+    }
+  }
+
+  function deliverEventLocally(
+    matchId: string,
+    payload: { type: string; seq?: number; [key: string]: unknown },
+  ): void {
+    const set = rooms.get(matchId);
+    if (!set || set.size === 0) return;
+    const serialized = JSON.stringify(payload);
+    // Non-ball events (commentary, chat, leaderboard, innings_summary) do not gate ball seq
+    const frame: BufferedFrame = { serialized };
+    for (const entry of set) {
+      dispatchFrame(entry, frame);
+    }
+  }
+
+  const unsubscribeBus = broadcastBus
+    ? broadcastBus.subscribe((envelope) => {
+        if (isClosed) return;
+        if (envelope.kind === 'ball') {
+          deliverBallLocally(envelope.ball);
+        } else {
+          deliverEventLocally(envelope.matchId, envelope.payload);
+        }
+      })
+    : null;
 
   function addEntry(entry: ClientEntry): void {
     let set = rooms.get(entry.matchId);
@@ -275,21 +312,33 @@ export function attachWebSocketHub(
   return {
     wss,
     broadcastBall: (ball: BallRecord) => {
-      const set = rooms.get(ball.matchId);
-      if (!set || set.size === 0) return;
-      const serialized = JSON.stringify({ type: 'ball', ...ball });
-      for (const entry of set) {
-        dispatchFrame(entry, { seq: ball.seq, serialized });
+      deliverBallLocally(ball);
+      if (broadcastBus && broadcastBus.mode === 'redis') {
+        void broadcastBus
+          .publish({
+            originId: broadcastBus.instanceId,
+            kind: 'ball',
+            matchId: ball.matchId,
+            ball,
+          })
+          .catch((err) => {
+            console.warn('[ws] Redis publish ball failed:', err);
+          });
       }
     },
     broadcastToMatch: (matchId, payload) => {
-      const set = rooms.get(matchId);
-      if (!set || set.size === 0) return;
-      const serialized = JSON.stringify(payload);
-      // Non-ball events (commentary, chat, leaderboard) do not gate ball seq
-      const frame: BufferedFrame = { serialized };
-      for (const entry of set) {
-        dispatchFrame(entry, frame);
+      deliverEventLocally(matchId, payload);
+      if (broadcastBus && broadcastBus.mode === 'redis') {
+        void broadcastBus
+          .publish({
+            originId: broadcastBus.instanceId,
+            kind: 'event',
+            matchId,
+            payload,
+          })
+          .catch((err) => {
+            console.warn('[ws] Redis publish event failed:', err);
+          });
       }
     },
     getClientCount: (matchId?: string) => {
@@ -301,6 +350,7 @@ export function attachWebSocketHub(
     close: async () => {
       isClosed = true;
       clearInterval(heartbeat);
+      unsubscribeBus?.();
       for (const set of rooms.values()) {
         for (const entry of set) {
           entry.ws.terminate();
