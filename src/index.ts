@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { dispatchCommentaryForBall, loadBundledSeedCommentary } from './ai/commentary.js';
+import { defaultLlmClient } from './ai/llm.js';
 import { createApp } from './app.js';
 import { config } from './config.js';
 import { runMigrations } from './db/migrate.js';
@@ -23,20 +25,30 @@ async function ensureBootstrapped(): Promise<void> {
        ON CONFLICT (id) DO NOTHING`,
     );
   }
+
+  await loadBundledSeedCommentary().catch((err) => {
+    console.warn('[boot] Optional seed commentary load skipped:', err);
+  });
 }
 
 async function main(): Promise<void> {
   await ensureBootstrapped();
 
-  const app = createApp(defaultSimulator);
-  const server = http.createServer(app);
+  const server = http.createServer();
   const wsHub = attachWebSocketHub(server);
+  const app = createApp({ simulator: defaultSimulator, wsHub, llm: defaultLlmClient });
+  server.on('request', app);
 
   defaultSimulator.onBallPersisted((ball, _scoreboard, leaderboardUpdated) => {
+    // 1. Broadcast ball immediately; never block on AI commentary
     wsHub.broadcastBall(ball);
     if (leaderboardUpdated) {
       wsHub.broadcastToMatch(ball.matchId, { type: 'leaderboard', matchId: ball.matchId });
     }
+    // 2. Dispatch commentary asynchronously keyed by seq
+    void dispatchCommentaryForBall(ball, wsHub, defaultLlmClient).catch((err) => {
+      console.warn('[commentary] Async dispatch error:', err);
+    });
   });
 
   await new Promise<void>((resolve) => {

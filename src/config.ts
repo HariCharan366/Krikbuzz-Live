@@ -20,6 +20,14 @@ const envSchema = z.object({
   SEED_FAN_NAME: z.string().min(1).default('Cricket Fan'),
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
   LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  GEMINI_RPM: z.coerce.number().int().min(1).default(10),
+  GROQ_API_KEY: z.string().optional(),
+  GROQ_MODEL: z.string().default('openai/gpt-oss-20b'),
+  GROQ_RPM: z.coerce.number().int().min(1).default(10),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(500).default(6_000),
+  REDIS_URL: z.string().optional(),
 });
 
 export type AppConfig = ReturnType<typeof loadConfig>;
@@ -73,6 +81,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     },
     loginRateLimitMax: parsed.LOGIN_RATE_LIMIT_MAX,
     loginRateLimitWindowMs: parsed.LOGIN_RATE_LIMIT_WINDOW_MS,
+    ai: {
+      geminiApiKey: parsed.GEMINI_API_KEY?.trim() || undefined,
+      geminiModel: parsed.GEMINI_MODEL.trim() || 'gemini-3.5-flash-lite',
+      geminiRpm: parsed.GEMINI_RPM,
+      groqApiKey: parsed.GROQ_API_KEY?.trim() || undefined,
+      groqModel: parsed.GROQ_MODEL.trim() || 'openai/gpt-oss-20b',
+      groqRpm: parsed.GROQ_RPM,
+      timeoutMs: parsed.LLM_TIMEOUT_MS,
+    },
+    redisUrl: parsed.REDIS_URL?.trim() || undefined,
   };
 }
 
