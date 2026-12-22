@@ -1,56 +1,104 @@
 import type http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
+import { getPool } from '../db/pool.js';
+import { mapBallRow, type DbBallRow } from '../engine/simulator.js';
+import type { BallRecord } from '../engine/types.js';
 
-const HEARTBEAT_INTERVAL_MS = 25_000;
-const MAX_WS_BUFFERED_BYTES = 256 * 1024;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
+const DEFAULT_MAX_WS_BUFFERED_BYTES = 128 * 1024;
 
 interface TrackedSocket extends WebSocket {
   isAlive?: boolean;
-  matchId?: string;
+}
+
+interface BufferedFrame {
+  seq?: number;
+  serialized: string;
+}
+
+interface ClientEntry {
+  ws: TrackedSocket;
+  matchId: string;
+  buffering: boolean;
+  buffer: BufferedFrame[];
+  lastSentSeq: number;
+}
+
+export interface WebSocketHubOptions {
+  heartbeatIntervalMs?: number;
+  maxBufferedBytes?: number;
 }
 
 export interface WebSocketHub {
   wss: WebSocketServer;
-  broadcastToMatch: (matchId: string, payload: unknown) => void;
+  broadcastBall: (ball: BallRecord) => void;
+  broadcastToMatch: (matchId: string, payload: { type: string; seq?: number; [key: string]: unknown }) => void;
+  getClientCount: (matchId?: string) => number;
   close: () => Promise<void>;
 }
 
 /**
- * Attaches the WebSocket server at /ws with ping/pong heartbeats
- * and slow-consumer backpressure protection.
- * Phase 3 expands this with DB replay & live buffer deduplication.
+ * Attaches the WebSocket server at /ws?matchId=<id>[&since=<seq>].
+ *
+ * Gap-free replay guarantee:
+ *  1. Immediately registers the socket in buffering mode before querying Postgres.
+ *  2. Replays all rows with seq > since (or current cycle when since is omitted).
+ *  3. Atomically drains buffered live events, skipping any seq <= maxReplayedSeq.
+ *  4. Drops slow sockets whose send buffer exceeds maxBufferedBytes and prunes dead
+ *     sockets via ping/pong heartbeats.
  */
-export function attachWebSocketHub(server: http.Server): WebSocketHub {
-  const wss = new WebSocketServer({ noServer: true });
-  const rooms = new Map<string, Set<TrackedSocket>>();
+export function attachWebSocketHub(
+  server: http.Server,
+  options: WebSocketHubOptions = {},
+): WebSocketHub {
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_WS_BUFFERED_BYTES;
 
-  function addToRoom(matchId: string, ws: TrackedSocket): void {
-    let set = rooms.get(matchId);
+  const wss = new WebSocketServer({ noServer: true });
+  const rooms = new Map<string, Set<ClientEntry>>();
+  let isClosed = false;
+
+  function addEntry(entry: ClientEntry): void {
+    let set = rooms.get(entry.matchId);
     if (!set) {
       set = new Set();
-      rooms.set(matchId, set);
+      rooms.set(entry.matchId, set);
     }
-    set.add(ws);
+    set.add(entry);
   }
 
-  function removeFromRoom(ws: TrackedSocket): void {
-    if (!ws.matchId) return;
-    const set = rooms.get(ws.matchId);
+  function removeEntry(entry: ClientEntry): void {
+    const set = rooms.get(entry.matchId);
     if (!set) return;
-    set.delete(ws);
+    set.delete(entry);
     if (set.size === 0) {
-      rooms.delete(ws.matchId);
+      rooms.delete(entry.matchId);
     }
   }
 
-  function safeSend(ws: TrackedSocket, serialized: string): void {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
-      removeFromRoom(ws);
+  function safeSend(entry: ClientEntry, serialized: string): boolean {
+    const { ws } = entry;
+    if (ws.readyState !== WebSocket.OPEN) return false;
+    if (ws.bufferedAmount > maxBufferedBytes) {
+      removeEntry(entry);
       ws.terminate();
-      return;
+      return false;
     }
     ws.send(serialized);
+    return true;
+  }
+
+  function dispatchFrame(entry: ClientEntry, frame: BufferedFrame): void {
+    if (entry.buffering) {
+      entry.buffer.push(frame);
+      return;
+    }
+    if (typeof frame.seq === 'number' && frame.seq <= entry.lastSentSeq) {
+      return;
+    }
+    if (safeSend(entry, frame.serialized) && typeof frame.seq === 'number') {
+      entry.lastSentSeq = frame.seq;
+    }
   }
 
   server.on('upgrade', (req, socket, head) => {
@@ -67,69 +115,198 @@ export function attachWebSocketHub(server: http.Server): WebSocketHub {
       return;
     }
 
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req, matchId);
-    });
-  });
-
-  wss.on('connection', (rawWs: WebSocket, _req: http.IncomingMessage, matchId: string) => {
-    const ws = rawWs as TrackedSocket;
-    ws.isAlive = true;
-    ws.matchId = matchId;
-    addToRoom(matchId, ws);
-
-    ws.on('pong', () => {
-      ws.isAlive = true;
-    });
-
-    ws.on('close', () => {
-      removeFromRoom(ws);
-    });
-
-    ws.on('error', () => {
-      removeFromRoom(ws);
-    });
-
-    safeSend(
-      ws,
-      JSON.stringify({
-        type: 'connected',
-        matchId,
-        serverTime: new Date().toISOString(),
-      }),
-    );
-  });
-
-  const heartbeat = setInterval(() => {
-    for (const client of wss.clients) {
-      const ws = client as TrackedSocket;
-      if (ws.isAlive === false) {
-        removeFromRoom(ws);
-        ws.terminate();
-        continue;
+    const rawSince = url.searchParams.get('since');
+    let since: number | null = null;
+    if (rawSince !== null && rawSince !== '') {
+      const parsed = Number(rawSince);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+        socket.destroy();
+        return;
       }
-      ws.isAlive = false;
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.ping();
+      since = parsed;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req, matchId, since);
+    });
+  });
+
+  wss.on(
+    'connection',
+    (rawWs: WebSocket, _req: http.IncomingMessage, matchId: string, since: number | null) => {
+      const ws = rawWs as TrackedSocket;
+      ws.isAlive = true;
+
+      const entry: ClientEntry = {
+        ws,
+        matchId,
+        buffering: true,
+        buffer: [],
+        lastSentSeq: since ?? 0,
+      };
+      addEntry(entry);
+
+      ws.on('pong', () => {
+        ws.isAlive = true;
+      });
+
+      ws.on('close', () => {
+        removeEntry(entry);
+      });
+
+      ws.on('error', () => {
+        removeEntry(entry);
+      });
+
+      void replayAndFlush(entry, since);
+    },
+  );
+
+  async function replayAndFlush(entry: ClientEntry, since: number | null): Promise<void> {
+    try {
+      const connectedPayload = JSON.stringify({
+        type: 'connected',
+        matchId: entry.matchId,
+        since,
+        serverTime: new Date().toISOString(),
+      });
+      if (!safeSend(entry, connectedPayload) || isClosed) return;
+
+      const pool = getPool();
+      const matchRes = await pool.query<{ id: string; current_cycle: number }>(
+        'SELECT id, current_cycle FROM matches WHERE id = $1',
+        [entry.matchId],
+      );
+      if (matchRes.rowCount === 0) {
+        safeSend(entry, JSON.stringify({ type: 'error', error: 'Match not found' }));
+        removeEntry(entry);
+        entry.ws.close(1008, 'Match not found');
+        return;
+      }
+
+      const currentCycle = Number(matchRes.rows[0].current_cycle);
+      const ballsRes =
+        since !== null
+          ? await pool.query<DbBallRow>(
+              `SELECT seq, match_id, cycle, innings, over_num, delivery_in_over,
+                      runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
+                      dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
+                      commentary, created_at
+               FROM balls
+               WHERE match_id = $1 AND seq > $2
+               ORDER BY seq ASC`,
+              [entry.matchId, since],
+            )
+          : await pool.query<DbBallRow>(
+              `SELECT seq, match_id, cycle, innings, over_num, delivery_in_over,
+                      runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
+                      dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
+                      commentary, created_at
+               FROM balls
+               WHERE match_id = $1 AND cycle = $2
+               ORDER BY seq ASC`,
+              [entry.matchId, currentCycle],
+            );
+
+      if (entry.ws.readyState !== WebSocket.OPEN) {
+        removeEntry(entry);
+        return;
+      }
+
+      let maxReplayedSeq = since ?? 0;
+      for (const row of ballsRes.rows) {
+        const ball = mapBallRow(row);
+        const sent = safeSend(entry, JSON.stringify({ type: 'ball', ...ball }));
+        if (!sent) return;
+        if (ball.seq > maxReplayedSeq) {
+          maxReplayedSeq = ball.seq;
+        }
+        if (ball.commentary) {
+          safeSend(
+            entry,
+            JSON.stringify({ type: 'commentary', seq: ball.seq, commentary: ball.commentary }),
+          );
+        }
+      }
+
+      // Synchronous buffer flush guarantees zero gaps and zero duplicates
+      const queued = entry.buffer;
+      entry.buffer = [];
+      entry.lastSentSeq = maxReplayedSeq;
+      entry.buffering = false;
+
+      for (const frame of queued) {
+        if (typeof frame.seq === 'number' && frame.seq <= entry.lastSentSeq) {
+          continue;
+        }
+        if (!safeSend(entry, frame.serialized)) return;
+        if (typeof frame.seq === 'number') {
+          entry.lastSentSeq = frame.seq;
+        }
+      }
+    } catch (err) {
+      if (!isClosed) {
+        console.error('[ws] Replay failed:', err);
+      }
+      removeEntry(entry);
+      if (entry.ws.readyState === WebSocket.OPEN) {
+        entry.ws.close(1011, 'Replay failed');
       }
     }
-  }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  const heartbeat = setInterval(() => {
+    for (const set of rooms.values()) {
+      for (const entry of set) {
+        if (entry.ws.isAlive === false) {
+          removeEntry(entry);
+          entry.ws.terminate();
+          continue;
+        }
+        entry.ws.isAlive = false;
+        if (entry.ws.readyState === WebSocket.OPEN) {
+          entry.ws.ping();
+        }
+      }
+    }
+  }, heartbeatIntervalMs);
 
   return {
     wss,
-    broadcastToMatch: (matchId: string, payload: unknown) => {
+    broadcastBall: (ball: BallRecord) => {
+      const set = rooms.get(ball.matchId);
+      if (!set || set.size === 0) return;
+      const serialized = JSON.stringify({ type: 'ball', ...ball });
+      for (const entry of set) {
+        dispatchFrame(entry, { seq: ball.seq, serialized });
+      }
+    },
+    broadcastToMatch: (matchId, payload) => {
       const set = rooms.get(matchId);
       if (!set || set.size === 0) return;
       const serialized = JSON.stringify(payload);
-      for (const client of set) {
-        safeSend(client, serialized);
+      // Non-ball events (commentary, chat, leaderboard) do not gate ball seq
+      const frame: BufferedFrame = { serialized };
+      for (const entry of set) {
+        dispatchFrame(entry, frame);
       }
     },
+    getClientCount: (matchId?: string) => {
+      if (matchId) return rooms.get(matchId)?.size ?? 0;
+      let total = 0;
+      for (const set of rooms.values()) total += set.size;
+      return total;
+    },
     close: async () => {
+      isClosed = true;
       clearInterval(heartbeat);
-      for (const client of wss.clients) {
-        client.terminate();
+      for (const set of rooms.values()) {
+        for (const entry of set) {
+          entry.ws.terminate();
+        }
       }
+      rooms.clear();
       await new Promise<void>((resolve) => {
         wss.close(() => resolve());
       });

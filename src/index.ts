@@ -32,6 +32,10 @@ async function main(): Promise<void> {
   const server = http.createServer(app);
   const wsHub = attachWebSocketHub(server);
 
+  defaultSimulator.onBallPersisted((ball) => {
+    wsHub.broadcastBall(ball);
+  });
+
   await new Promise<void>((resolve) => {
     server.listen(config.port, () => {
       console.log(`[server] Listening on port ${config.port} (${config.nodeEnv})`);
