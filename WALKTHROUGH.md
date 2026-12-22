@@ -1,113 +1,125 @@
-# Krikbuzz Live — 20-Minute Code Walkthrough Q&A (25 Questions)
+# Krikbuzz Live — 20-Minute Code Walkthrough Q&A (30 Questions)
 
-Prepared for the post-submission walkthrough. Every answer uses plain English and points to the exact file implementing it.
-
----
-
-### Architecture, Deployment & Safety
-
-1. **How is the app structured and deployed on Render as a single service?**
-   - One Node + Express 5 + `ws` process in `src/index.ts` serves REST endpoints (`/api/*`), WebSocket upgrades (`/ws`) on the same `http.Server`, and the compiled React/Vite frontend (`web/dist`) via Express static middleware and the Express 5 `/{*splat}` catch-all route in `src/app.ts`.
-
-2. **Why did you use Supabase Supavisor Session Mode (`:5432`) instead of Direct (`:5432`) or Transaction Mode (`:6543`)?**
-   - Render Free Web Services use outbound IPv4, whereas Supabase direct `db.*.supabase.co:5432` is IPv6-only. Meanwhile, Supavisor Transaction Mode (`:6543`) reassigns underlying Postgres connections per transaction, breaking session-level advisory locks. Supavisor Session Mode (`pooler.supabase.com:5432`) supports IPv4 AND persistent session state (`src/db/pool.ts`).
-
-3. **How do you guarantee local runs and tests never touch the live `public` database?**
-   - `src/db/testGuard.ts` (`resolveDatabaseTarget`) enforces `TEST_DATABASE_URL` with an isolated schema (`krikbuzz_test`) during tests, refuses `schema = "public"` outside `NODE_ENV=production`, and `src/db/pool.ts` sets Postgres startup `options: "-c search_path=<schema>"` so queries stay isolated without touching `public`. `src/engine/simulator.ts` (`assertSafeSchema`) also explicitly refuses starting the simulator on `"public"` outside production.
-
-4. **Why do you refuse production startup without `JWT_SECRET` or seed passwords?**
-   - `src/config.ts` (`loadConfig`) validates env vars with Zod and contains zero hardcoded secret or password fallbacks. In `NODE_ENV=production`, missing `DATABASE_URL`, `JWT_SECRET` (<32 chars), `SEED_ADMIN_PASSWORD`, or `SEED_FAN_PASSWORD` throws immediately at boot before Express starts listening.
-
-5. **Why are there two health endpoints (`/api/health` and `/api/health/db`)?**
-   - `GET /api/health` (`src/routes/health.ts`) returns `{"status":"ok"}` fast for Render health checks and external 5-minute uptime pings without failing if the DB blips. `GET /api/health/db` runs `SELECT 1` and returns `503` if Postgres is unavailable.
+Prepared for the 20-minute solo code walkthrough. Every answer uses plain English and points to exact file paths and line ranges in this repository.
 
 ---
 
-### Auth & Security (M1, M5)
+### Architecture, Deployment & Database Safety
 
-6. **How do you prevent privilege escalation on signup?**
-   - In `src/routes/auth.ts`, `signupSchema` (Zod) parses only `{ email, password, name }`—stripping any extra `role` field—and the `INSERT INTO users` SQL statement hardcodes `'fan'`. Admin privileges can only come from seeded accounts or explicit DB updates, and `requireRole('admin')` (`src/middleware/auth.ts`) guards `POST /api/matches/:id/simulate` (`403` for fans, `401` when unauthenticated).
+1. **How does one Render web service run Express 5 APIs, WebSockets, the simulator, and the React app together?**
+   - [src/index.ts](src/index.ts#L46-L126) creates a single Node `http.Server` (`L62`), mounts the WebSocket hub via `attachWebSocketHub(server, { broadcastBus })` (`L63`), attaches the Express `app` (`L64-L70`), starts listening on `config.port` (`L100-L105`), starts the simulator leader (`L107`), and closes everything cleanly on `SIGTERM`/`SIGINT` (`L110-L125`). In [src/app.ts](src/app.ts#L116-L123), static assets in `web/dist` and the Express 5 `/{*splat}` SPA fallback serve the built Vite React frontend while `/api/*` unmatched routes return JSON `404` ([src/app.ts](src/app.ts#L111-L113)).
 
-7. **How is `req.ip` handled accurately behind Render's proxy for login rate limiting?**
-   - `src/app.ts` enables `app.set('trust proxy', config.trustProxy)` (default `1`) so Express reads `X-Forwarded-For` from Render's reverse proxy before `loginRateLimiter` (`src/middleware/rateLimit.ts`) keys buckets by `req.ip`.
+2. **Why does Krikbuzz Live connect via Supabase Supavisor Session Mode (`:5432`) instead of Direct (`:5432`) or Transaction Mode (`:6543`)?**
+   - Render Free instances lack outbound IPv6 (which direct Supabase Postgres hosts require), while Supavisor Transaction Mode (`:6543`) swaps underlying Postgres sessions across transactions and breaks session advisory locks. [src/db/pool.ts](src/db/pool.ts#L24-L64) configures both `pg.Pool` (`max: 8`) and `createDedicatedClient()` against the IPv4 Session Pooler (`:5432`) with startup `options: "-c search_path=${safeSchema}"`.
 
-8. **Why do validation errors return `400`, prediction conflicts `409`, and moderation blocks `422`?**
-   - `src/middleware/error.ts` maps `ZodError` and malformed JSON `SyntaxError` to `400`. `src/engine/predictions.ts` throws `AppError(409)` when an over is already locked or duplicated. `src/routes/chat.ts` throws `AppError(422)` exclusively when `moderateChatMessage()` blocks abusive text.
+3. **How do you guarantee tests and local development can never write to live production `"public"`?**
+   - [src/db/testGuard.ts](src/db/testGuard.ts#L18-L112) (`assertValidSchemaName` and `resolveDatabaseTarget`) blocks `NODE_ENV=test` from booting without `TEST_DATABASE_URL`, forbids resolving to the same DB target + `"public"` schema as `DATABASE_URL`, and throws if `schema === "public"` outside `NODE_ENV=production`. Independently, [src/engine/simulator.ts](src/engine/simulator.ts#L191-L198) (`assertSafeSchema()`) refuses starting the simulator on `"public"` outside production, and [scripts/demo.ts](scripts/demo.ts#L27-L29) guards `npm run demo` onto `krikbuzz_dev`.
 
-9. **How do you defend chat and Ask against XSS and prompt injection?**
-   - **XSS:** React renders `{m.text}` in `web/src/components/ChatPanel.tsx` strictly as text nodes (never `dangerouslySetInnerHTML`).
-   - **Prompt injection:** `src/ai/moderation.ts` and `src/ai/ask.ts` escape `<` / `>` in user text, wrap it inside `<untrusted_chat_message>` or `<user_question>` XML tags, and instruct the model to treat the block strictly as data rather than instructions.
+4. **How are missing secrets handled in production?**
+   - [src/config.ts](src/config.ts#L36-L102) (`loadConfig()`) validates env vars using Zod and provides zero hardcoded defaults for `JWT_SECRET`, `SEED_ADMIN_PASSWORD`, or `SEED_FAN_PASSWORD`. When `NODE_ENV=production`, lines `42-57` throw at startup if `DATABASE_URL`, a ≥32-char `JWT_SECRET`, or ≥8-char seed passwords are missing.
 
----
+5. **How do you ensure startup survives transient database blips?**
+   - [src/db/pool.ts](src/db/pool.ts#L66-L85) defines `withDbRetry()`, which retries failed DB calls with exponential backoff plus random jitter. [src/index.ts](src/index.ts#L20-L38) wraps `runMigrations()` and idempotent seeding inside `withDbRetry()` before opening the HTTP listener.
 
-### Scoring Engine & Simulator (M2)
-
-10. **Why derive the entire scoreboard in one pure function instead of storing mutable score columns?**
-    - `deriveMatchScoreboard()` in `src/engine/scoring.ts` takes `balls[]` ordered by `seq` and computes runs, wickets, legal balls, `"14.3"` overs, legal-ball CRR, target, RRR, strike rotation, batter/bowler stats, and open prediction overs deterministically. There is no mutable counter in Postgres that can drift out of sync with `balls`.
-
-11. **How do extras (wides, no-balls, byes, leg-byes) affect overs, strike, batters, and bowlers?**
-    - In `src/engine/scoring.ts` (`isLegalDelivery`, `rotateStrikeAfterBall`, `applyBallsToInnings`):
-      - `wide`: not a legal ball, does not count as batter ball faced, adds `extrasRuns` to team & bowler; rotates strike only if `extrasRuns - 1` is odd (e.g., 2 wides).
-      - `noball`: not a legal ball, counts as ball faced and credits `runsOffBat` to batter; adds `runsOffBat + extrasRuns` to team & bowler; rotates strike on odd `runsOffBat`.
-      - `bye` / `legbye`: legal ball, counts as ball faced, adds `extrasRuns` to team (not batter or bowler); rotates strike on odd `extrasRuns`.
-      - End of over (`legalBalls % 6 === 0`): batters swap ends after any run-crossing swap.
-
-12. **How does the single-leader simulator hold its advisory lock safely?**
-    - `MatchSimulator` (`src/engine/simulator.ts`) opens **one dedicated `pg.Client`** (`createDedicatedClient()` in `src/db/pool.ts`) outside the query pool so session state persists. If that connection emits `error` or `end`, it immediately stops the 2.5 s interval and starts a 3 s retry loop. During rolling redeploys, a standby instance keeps serving HTTP/WS and retries until the old instance releases the lock on `SIGTERM`.
-
-13. **Why won't test runs contend with the live simulator's Postgres advisory lock?**
-    - Because PostgreSQL advisory locks are database-wide (not per schema), `src/db/advisoryLock.ts` (`computeMatchAdvisoryLockKeys`) hashes both `(nodeEnv, schema)` and `matchId` into two `int4` keys (`pg_try_advisory_lock(namespaceKey, resourceKey)`). Tests in `test:krikbuzz_test` get a completely separate `namespaceKey` from `runtime:public`.
-
-14. **How does `POST /api/matches/:id/simulate` avoid `seq` collisions with the 2.5 s timer?**
-    - Both the 2.5 s timer and `stepMatch()` enqueue onto the same serialized async promise chain (`stepChain`) inside `MatchSimulator` (`src/engine/simulator.ts`) AND execute inside `BEGIN ... SELECT ... FROM matches FOR UPDATE ... COMMIT`, alongside `UNIQUE (match_id, seq)` in `balls`.
-
-15. **How do you stay within Supabase's free 500 MB DB limit without resetting `seq` or losing leaderboard points?**
-    - `pruneDemoBallsOlderThan(6, 'demo')` deletes `demo` rows from `balls` older than 6 hours. `matches.last_seq` stores the highest persisted `seq` watermark (`Math.max(matches.last_seq, MAX(balls.seq)) + 1`), so `seq` never resets, and `leaderboard_scores` is stored independently of `balls`.
+6. **How do `/api/health` and `/api/health/db` differ, and why keep both?**
+   - [src/routes/health.ts](src/routes/health.ts#L6-L18): `GET /api/health` (`L6-L8`) returns `200 {"status":"ok"}` immediately without querying Postgres so external 5-minute Render keep-alive monitors never flap on transient DB blips, while `GET /api/health/db` (`L10-L18`) runs `SELECT 1` and returns `503` if Postgres is unreachable.
 
 ---
 
-### WebSockets & Replay (M3)
+### Auth, Roles & HTTP Security (M1, Item 9)
 
-16. **How do you guarantee zero gaps and zero duplicates when a client connects during a live delivery?**
-    - In `src/ws/hub.ts`, `wss.on('connection')` inserts the socket into the match room **immediately with `buffering = true`** before running the Postgres replay query (`seq > since`, or current cycle if `since` is omitted). Any live ball broadcast while the DB query is running goes into `entry.buffer`. Once DB rows are sent, Node drains `entry.buffer` synchronously on the single thread, discarding any frame with `seq <= maxReplayedSeq`.
+7. **How is signup prevented from creating admin users?**
+   - [src/routes/auth.ts](src/routes/auth.ts#L11-L40): `signupSchema` (`L11-L15`) parses only `email`, `password`, and `name`, stripping any `role` in `req.body`, and line `32` (`INSERT INTO users ... VALUES ($1, $2, $3, 'fan')`) hardcodes `'fan'`.
 
-17. **Why does the UI never send `?since=0`, and what happens when `since` is omitted?**
-    - `web/src/lib/wsClient.ts` (`buildWsUrl`) only appends `&since=<lastSeq>` when `lastSeq > 0`. On initial page load (`lastSeq === 0`), `since` is omitted so `src/ws/hub.ts` replays only the **current cycle** (~1–240 balls) rather than hours of archived cycles. On reconnect after receiving balls, `lastSeq > 0` triggers exact `seq > since` catch-up.
+8. **How do JWT authentication, role enforcement, and IP rate limiting work behind Render's proxy?**
+   - [src/middleware/auth.ts](src/middleware/auth.ts#L38-L98) verifies HS256 JWTs (`requireAuth`) and enforces roles via `requireRole('admin')` (`401` if unauthenticated/expired/tampered, `403` if wrong role) on [src/routes/matches.ts](src/routes/matches.ts#L126-L137) (`/simulate`) and [src/routes/metrics.ts](src/routes/metrics.ts#L19-L41) (`/metrics`). [src/app.ts](src/app.ts#L35) enables `trust proxy` so `loginRateLimiter` ([src/middleware/rateLimit.ts](src/middleware/rateLimit.ts#L62-L68)) buckets real client `req.ip` addresses cleanly.
 
-18. **How do you handle dead connections and slow consumers on WebSockets?**
-    - `src/ws/hub.ts` runs a 25 s protocol `ping`/`pong` sweep terminating sockets that fail to reply, and `safeSend()` terminates any socket whose `ws.bufferedAmount` exceeds `128 KB` so a stalled client cannot exhaust Node's 512 MB Render memory.
-
----
-
-### Predictions & Leaderboard (M4)
-
-19. **How is the over lock enforced so a late request right as the ball is bowled cannot sneak in?**
-    - `placePrediction()` in `src/engine/predictions.ts` opens a `BEGIN ... COMMIT` transaction, acquires `SELECT ... FROM matches WHERE id = $1 FOR UPDATE` (serializing against `simulator.ts`'s ball-insert transaction), checks `balls` for `(match_id, cycle, innings, over_num)`, verifies `(innings, over)` is the currently open next over, and rejects with `409 Conflict` if the first delivery already exists or `23505` duplicate occurs.
-
-20. **How do you ensure over scoring is idempotent?**
-    - `settleCompletedOvers()` (`src/engine/predictions.ts`) runs `UPDATE predictions SET points = $2, settled_at = NOW() WHERE id = $1 AND settled_at IS NULL RETURNING user_id, points` inside a transaction and updates `leaderboard_scores` only from the returned rows. Re-running settlement updates zero rows and adds zero duplicate points.
+9. **What HTTP security hardening came out of the Part 1 audit?**
+   - [src/app.ts](src/app.ts#L34-L80) disables `x-powered-by`, attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, allowlist CORS (`CORS_ORIGIN` + same-host + production URL + dev localhost, withholding `Access-Control-Allow-Origin` from foreign origins), and limits JSON bodies to `100kb`. [src/middleware/error.ts](src/middleware/error.ts#L28-L45) maps oversized payloads (`entity.too.large`) to `413`, Zod/JSON errors to `400`, prediction locks/duplicates to `409`, and moderation blocks to `422`.
 
 ---
 
-### Moderation, Commentary & Grounded Ask (M5–M6)
+### Pure Scoring Engine, Simulator & Advisory Lock (M2)
 
-21. **How does chat moderation handle Hindi/Telugu abuse in Latin script and LLM outages?**
-    - `src/ai/moderation.ts` normalizes leetspeak/punctuation and checks a word-boundary blocklist covering English, Hindi (Latin + Devanagari), and Telugu (Latin + Telugu) abuse first (`422`), then consults Groq `openai/gpt-oss-20b` (cached in-memory LRU) inside `<untrusted_chat_message>` tags. If the LLM is down or `429`, it falls back cleanly to the blocklist. `chatRateLimiter` (`src/routes/chat.ts`) enforces 5 messages per 10 s (`429`) before moderation so spam doesn't drain LLM quota.
+10. **Why is the entire scoreboard derived in one pure function rather than stored as mutable counters?**
+    - `deriveMatchScoreboard()` in [src/engine/scoring.ts](src/engine/scoring.ts#L445-L499) replays delivered balls ordered by `seq` and derives team runs, wickets, legal balls, `"MM.B"` overs, CRR, target, RRR, strike rotation, batters, bowlers, fall of wickets, partnerships, shot zones, and `openPrediction`. Derived state cannot drift across server restarts or retries and is reused verbatim by the React frontend via [web/src/lib/scoring.ts](web/src/lib/scoring.ts#L1-L3).
 
-22. **Why pre-generate AI commentary in 25-ball batches instead of 1 call per ball?**
-    - At 1 ball / 2.5 s (~34,560 balls/day), per-ball live calls would exceed free-tier daily quotas (`100–500 RPD`) and add latency. `generateCommentaryBatch()` (`src/ai/commentary.ts`) requests 25 single-ball lines in one Gemini call (using strictly each ball's own fields), persists them to `ai_commentary_cache` (plus bundled `src/ai/seedCommentary.json`), and `dispatchCommentaryForBall()` runs asynchronously *after* `wsHub.broadcastBall()` so the ball feed is never blocked, falling back to `formatTemplateCommentary()` if slow or unconfigured.
+11. **How are wides, no-balls, byes, leg-byes, strike rotation, and innings endings handled?**
+    - [src/engine/scoring.ts](src/engine/scoring.ts#L21-L111) (`isLegalDelivery`, `rotateStrikeAfterBall`) and `applyBallsToInnings()` ([src/engine/scoring.ts](src/engine/scoring.ts#L189-L384)):
+      - Wides & no-balls are non-legal deliveries (`L21-L23`) that still count against bowler runs conceded (`L263-L265`); wides skip batter balls-faced (`L243-L245`) while no-balls count as batter balls-faced.
+      - Byes & leg-byes are legal balls credited to team total (`L198`) and excluded from batter runs (`L246`) and bowler runs conceded (`L263`).
+      - Strike swaps on odd runs (or `extrasRuns - 1` odd on wides), after wicket replacement, and on every completed 6-ball over (`L65-L111`, `L295-L315`).
+      - An innings closes immediately at `10` wickets, `120` legal balls (`20.0` overs), or target reached (`L283-L286`, `L195`).
 
-23. **Why did you separate Gemini and Groq across features?**
-    - `src/ai/llm.ts` routes 25-ball batch commentary to Gemini (`gemini-3.5-flash-lite`) and reserves Groq (`openai/gpt-oss-20b`) for low-latency realtime Moderation and Ask (with cross-provider fallback and `429` cooldown circuit-breakers). During live smoke testing, we also discovered `gpt-oss-20b` consumes reasoning tokens inside `max_tokens`, so setting `max_tokens >= 1024` prevents empty JSON responses.
+12. **How does the single-leader simulator hold its Postgres advisory lock safely and survive disconnects?**
+    - `MatchSimulator` ([src/engine/simulator.ts](src/engine/simulator.ts#L155-L540)) opens one dedicated `pg.Client` outside the pool (`L278`, via `createDedicatedClient()`) and calls `tryAcquireMatchLock` ([src/db/advisoryLock.ts](src/db/advisoryLock.ts#L38-L47)). Because advisory locks are database-wide, `computeMatchAdvisoryLockKeys()` ([src/db/advisoryLock.ts](src/db/advisoryLock.ts#L26-L36)) hashes `(nodeEnv, schema)` and `matchId` into two `int4` keys so test/dev locks never collide with live. If the dedicated socket emits `error` or `end` (`L255-L299`), ticking stops immediately and retries every `3 s` (`L248-L253`).
 
-24. **How do you prevent Ask the Match from hallucinating cricket statistics?**
-    - In `src/ai/ask.ts`, the LLM can only output one of 8 Zod-validated typed intents (`askIntentSchema`)—never SQL. Server code executes `executeTypedQuery()` on `deriveMatchScoreboard()`, returns explicit refusals when data cannot answer (e.g. 2nd-innings required rate during 1st innings), and `verifyNumericGrounding()` verifies every number in any LLM-phrased sentence exists in the computed `facts` JSON—falling back to the deterministic server template on any mismatch.
+13. **How do scheduled ticks and manual `/simulate` calls prevent duplicate `seq` numbers?**
+    - Both the `2.5 s` interval (`L307-L313`) and `stepMatch()` ([src/engine/simulator.ts](src/engine/simulator.ts#L343-L370)) serialize onto `this.enqueue()` (`stepChain`, `L331-L335`) AND run `BEGIN ... SELECT ... FROM matches WHERE id = $1 FOR UPDATE ... COMMIT` inside `advanceBallsOnLeader()` (`L376-L526`), backed by `UNIQUE (match_id, seq)` in [src/db/schema.sql](src/db/schema.sql#L42).
 
-25. **What breaks first at 100,000 concurrent fans and how does Phase 7 G1 start addressing it?**
-    - Single-process WebSocket fan-out (`JSON.stringify` + 100k writes on one event loop / 512 MB RAM) and DB replay storms on reconnect break first. Phase 7 G1 (`src/ws/pubsub.ts` + `src/ws/hub.ts`) decouples simulator persistence from WS fan-out via optional Redis Pub/Sub (`REDIS_URL`), letting multiple stateless WS gateway processes serve fans while one advisory-locked simulator leader publishes each ball once, skipping echoed frames using a per-instance `originId`.
+14. **How do you stay within Supabase's free size limit without breaking `seq` or leaderboard points?**
+    - `pruneDemoBallsOlderThan(6, 'demo')` ([src/engine/simulator.ts](src/engine/simulator.ts#L85-L97)) deletes `balls` older than 6 hours every 5 minutes. `nextSeq` uses `Math.max(match.last_seq, MAX(balls.seq)) + 1` ([src/engine/simulator.ts](src/engine/simulator.ts#L407-L414)), and `leaderboard_scores` ([src/db/schema.sql](src/db/schema.sql#L61-L69)) lives independently of `balls`.
 
-26. **How does Phase 7 G2 (Innings Summary) ensure highlights never contain invented stats?**
-    - `src/ai/summary.ts` (`computeInningsSummaryFacts`) calculates innings totals, run rate, top scorer, best bowler, and highest-scoring over purely from `deriveMatchScoreboard()`. Optional LLM phrasing for the 3 bullet highlights passes through `verifyNumericGrounding()`, falling back to `buildTemplateInningsSummary()` if any ungrounded number appears, and is exposed via `GET /api/matches/:id/summary` and pushed asynchronously on innings completion as `type: "innings_summary"`.
+---
 
-27. **How do offline scorecard support, wicket alerts, and voice Ask work on the frontend?**
-    - `web/public/sw.js` registers a network-first cache for `/`, built static assets, `/api/matches`, `/api/matches/:id`, and `/api/matches/:id/summary`, paired with an offline banner in `web/src/App.tsx`. Live wicket alerts (`web/src/pages/MatchCentrePage.tsx`) use the browser `Notification` API gated behind user permission and `wsReadyForAlertsRef` (so historical reconnect replays never spam alerts). `web/src/components/AskPanel.tsx` feature-detects Web Speech API `SpeechRecognition` / `webkitSpeechRecognition` and `speechSynthesis` with zero required external keys.
+### Realtime WebSockets, Replay & Catch-Up (M3, G1)
+
+15. **How does `/ws` guarantee zero missed balls and zero duplicates during concurrent replay?**
+    - In [src/ws/hub.ts](src/ws/hub.ts#L129-L295): on socket upgrade (`L142-L173`), `wss.on('connection')` inserts the client into the room **with `buffering = true`** (`L179-L189`) *before* querying Postgres. Live balls arriving mid-query are queued in `entry.buffer` (`L129-L133`). Once DB replay finishes, Node drains `entry.buffer` synchronously (`L275-L290`), dropping any frame with `seq <= lastSentSeq` (`L280`).
+
+16. **Why does the UI avoid `?since=0`, and what happens on initial load vs reconnect?**
+    - `buildWsUrl()` ([web/src/lib/wsClient.ts](web/src/lib/wsClient.ts#L23-L33)) appends `since` only when `lastSeq > 0`. When `since` is omitted on initial connect, [src/ws/hub.ts](src/ws/hub.ts#L218-L245) replays **only the current cycle**; when a client reconnects with `?since=<lastSeq>`, exponential backoff + jitter (`500 ms` base, max `15 s`, `0–400 ms` jitter at [web/src/lib/wsClient.ts](web/src/lib/wsClient.ts#L73-L75)) replays `seq > since`, and [web/src/pages/MatchCentrePage.tsx](web/src/pages/MatchCentrePage.tsx#L195-L208) surfaces a Catch-Up banner summarizing missed runs, boundaries, and wickets.
+
+17. **How are half-open sockets and slow consumers prevented from leaking RAM?**
+    - `heartbeat` ([src/ws/hub.ts](src/ws/hub.ts#L297-L311)) runs every `25 s`, terminating unresponsive sockets that miss `pong`, and `safeSend()` ([src/ws/hub.ts](src/ws/hub.ts#L117-L127)) terminates any client whose `ws.bufferedAmount > 128 KB`.
+
+18. **How does Phase 7 G1 (`REDIS_URL`) work across multiple instances without duplicating frames on the publisher?**
+    - [src/ws/pubsub.ts](src/ws/pubsub.ts#L27-L117) returns `createLocalBroadcastBus()` when `REDIS_URL` is unset, or `createRedisBroadcastBus()` (`redis@6.4.0`, `RESP: 2`, `pubClient` + `.duplicate()` `subClient` on `krikbuzz:broadcast`) when configured. [src/ws/hub.ts](src/ws/hub.ts#L64-L98, L315-L348) assigns each instance a UUID `originId`, delivers locally right away, publishes to Redis, and ignores echoed messages whose `originId` matches its own.
+
+---
+
+### Predictions, Leaderboard & Reactions (M4, Fan Engagement)
+
+19. **How is over locking guaranteed race-free when 20 requests or a ball-1 delivery race simultaneously?**
+    - `placePrediction()` ([src/engine/predictions.ts](src/engine/predictions.ts#L86-L190)) acquires `SELECT ... FROM matches WHERE id = $1 FOR UPDATE` inside `BEGIN ... COMMIT` (serializing directly against `simulator.ts`), checks whether any ball exists in `(cycle, innings, over_num)` and whether `(innings, over)` matches `scoreboard.openPrediction`, returning `409 Conflict` if locked or on Postgres `23505` duplicate key.
+
+20. **How do idempotent scoring, accuracy %, streaks, and "Fan of the Over" work?**
+    - `settleCompletedOvers()` ([src/engine/predictions.ts](src/engine/predictions.ts#L198-L276)) runs `UPDATE predictions SET points = $2, settled_at = NOW() WHERE id = $1 AND settled_at IS NULL RETURNING ...` so re-running never double-awards points (`10` exact / `3` adjacent / `0` otherwise). `getMatchLeaderboard()` (`L278-L338`) computes `accuracyPct` and consecutive scoring `currentStreak`, while `getFanOfTheOver()` (`L340-L391`) spotlights the top predictor of the most recently settled over.
+
+21. **How do rate-limited per-ball emoji reactions work?**
+    - [src/routes/reactions.ts](src/routes/reactions.ts#L27-L153) authenticates fans (`401`), enforces `15` reactions per `10 s` (`429`), toggles rows in `ball_reactions` ([src/db/schema.sql](src/db/schema.sql#L93-L106)), and broadcasts `{ type: "reaction", seq, counts }` over `/ws`.
+
+---
+
+### Chat Moderation, Non-Blocking Commentary, Grounded Ask & Insights (M5, M6, G2)
+
+22. **How does moderation handle Hindi/Telugu Latin abuse, obfuscations, XSS, and LLM outages?**
+    - [src/ai/moderation.ts](src/ai/moderation.ts#L93-L220) runs `normalizeModerationText()` + `isBlocklistedText()` first (de-leetspeak, collapsing spaced letters like `"f u c k"` and stretched repetitions like `"fuckkkk"`, plus English/Hindi/Telugu Latin & script slurs), then calls Groq inside escaped `<untrusted_chat_message>` XML tags with an LRU cache, falling back cleanly to the blocklist if LLM keys are missing or down. [src/routes/chat.ts](src/routes/chat.ts#L15-L115) enforces `5 msgs / 10 s` (`429`) before moderation, and [web/src/components/ChatPanel.tsx](web/src/components/ChatPanel.tsx#L78) renders strictly as plain JSX text (`{m.text}`).
+
+23. **How do you ensure AI commentary never delays a ball broadcast?**
+    - [src/index.ts](src/index.ts#L73-L79) calls `wsHub.broadcastBall(ball)` *first* synchronously after DB commit, then launches `dispatchCommentaryForBall()` ([src/ai/commentary.ts](src/ai/commentary.ts#L232-L271)) floating-async, sending `type: "commentary"` keyed by `seq` later (reading 25-ball cached batches from `ai_commentary_cache` / `src/ai/seedCommentary.json` or `formatTemplateCommentary()` on miss/timeout).
+
+24. **Why separate Gemini (`batch`) and Groq (`interactive`) in `src/ai/llm.ts`?**
+    - [src/ai/llm.ts](src/ai/llm.ts#L128-L220) routes heavy 25-ball commentary batches to Gemini (`gemini-3.5-flash-lite`) while reserving Groq (`openai/gpt-oss-20b`) for low-latency Moderation and Ask (with cross-provider fallback, `1024+` token floor for reasoning models, RPM spacing, `429` 60 s cooldowns, and `getQueueDepth()` telemetry).
+
+25. **How does Ask the Match guarantee zero invented stats against prompt injections or unanswerable questions?**
+    - [src/ai/ask.ts](src/ai/ask.ts#L15-L479): the LLM can only output one of 8 typed intents (`askIntentSchema`, `L15-L32`)—never raw SQL. `executeTypedQuery()` (`L76-L290`) computes numbers from `deriveMatchScoreboard()`, `pickQueryDeterministically()` (`L292-L337`) takes over if the LLM fails, unanswerable questions return explicit refusals, and `verifyNumericGrounding()` (`L373-L381`) rejects any reply containing a number absent from `facts`.
+
+26. **How do G2 Innings Summary (`src/ai/summary.ts`) and Match Situation Win Probability (`src/engine/insights.ts`) stay deterministic?**
+    - `computeInningsSummaryFacts()` ([src/ai/summary.ts](src/ai/summary.ts#L120-L144)) extracts team total, top scorer, best bowler, and highest over purely from `deriveMatchScoreboard()`, checks optional LLM phrasing via `verifyNumericGrounding()` (`L226`), and exposes `GET /api/matches/:id/summary` ([src/routes/summary.ts](src/routes/summary.ts#L15-L32)). `computeMatchInsights()` ([src/engine/insights.ts](src/engine/insights.ts#L185-L251)) computes win probability using the documented `logistic-t20-v1` sigmoid over CRR/RRR, wickets, and balls remaining, plus code-extracted `KeyMoments` (`L20-L180`).
+
+---
+
+### Reliability, Frontend Polish & Developer Experience (M7, Part 2)
+
+27. **How does live-feed-first load shedding protect streaming under high CPU load?**
+    - `createLoadShedder()` ([src/middleware/loadShed.ts](src/middleware/loadShed.ts#L22-L68)) samples event-loop p95 delay via `monitorEventLoopDelay`. In [src/app.ts](src/app.ts#L96-L101), `protectLiveFeedMiddleware` is attached only to non-critical heavy routes (`/ask`, `/summary`, `POST /chat`, `POST /reactions`), returning `503 Retry-After: 2`, so `/api/health`, `/api/matches`, `/api/matches/:id/balls`, and `/ws` continue serving fans uninterrupted.
+
+28. **What runtime metrics are exposed and how do you scrub secrets from logs?**
+    - [src/routes/metrics.ts](src/routes/metrics.ts#L19-L41) exposes admin-only `GET /api/metrics` powered by [src/lib/metrics.ts](src/lib/metrics.ts#L33-L96) (live `wsConnections`, rolling `broadcastLatencyMs` percentiles, `llmQueueDepth`, `loadShed` status, memory, uptime). [src/lib/logger.ts](src/lib/logger.ts#L6-L65) strips sensitive keys (`password`, `secret`, `token`, `authorization`, `apiKey`, `databaseUrl`) before emitting JSON/dev logs.
+
+29. **How does the frontend stay responsive at `360 px` and accessible across themes and reduced motion?**
+    - [web/src/App.tsx](web/src/App.tsx#L21-L162) includes a skip link, online/offline status banner, and Dark/Light theme switcher backed by WCAG AA overrides and `@media (prefers-reduced-motion: reduce)` rules in [web/src/index.css](web/src/index.css#L12-L106). [web/src/pages/MatchCentrePage.tsx](web/src/pages/MatchCentrePage.tsx#L533-L668) provides 7 wrapping tabs with arrow-key ARIA navigation, live `aria-live` [Scoreboard](web/src/components/Scoreboard.tsx#L1-L230), [ScorecardPanel](web/src/components/ScorecardPanel.tsx#L1-L412) SVG over/wagon charts, [MatchInsightsPanel](web/src/components/MatchInsightsPanel.tsx#L1-L133), and [web/public/sw.js](web/public/sw.js#L1-L76).
+
+30. **What developer-experience tooling ships with the repo?**
+    - One-command local startup (`npm run demo` -> [scripts/demo.ts](scripts/demo.ts#L10-L67)), idempotent seed ([src/db/seed.ts](src/db/seed.ts#L9-L66)), OpenAPI 3.0.3 contract spec ([openapi.yaml](openapi.yaml#L1-L369)), and GitHub Actions Postgres CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)).

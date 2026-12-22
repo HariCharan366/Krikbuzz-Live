@@ -1,12 +1,12 @@
 # Krikbuzz Live — Morning Checklist
 
-Everything below is ordered step-by-step for your manual cloud configuration, external checks, and final submission. **Do not commit secrets to git.**
+Everything below is ordered step-by-step for your manual cloud verification and final submission. **Do not commit secrets to git.**
 
 ---
 
 ## 1. Render Environment Variables (Names Only)
 
-Confirm these environment variables in your Render dashboard (**Settings → Environment**). Required boot vars are already set from Phase 1; confirm or add the AI and optional scaling vars below:
+Confirm these environment variables in your Render dashboard (**Settings → Environment**). Required boot vars are already set; confirm or add the AI and optional scaling/CORS vars below:
 
 ### Core & Auth (Must stay set in Render `production`)
 - `NODE_ENV` (`production`)
@@ -33,10 +33,13 @@ Confirm these environment variables in your Render dashboard (**Settings → Env
 - `GROQ_RPM` (`10`)
 - `LLM_TIMEOUT_MS` (`6000`)
 
-### Optional Multi-Instance Scaling (Phase 7 G1)
+### Optional Scaling, CORS & Load-Shed Tuning
 - `REDIS_URL` — Leave **unset** for single-instance Render free tier (uses local in-process broadcast). Set only if provisioning Redis (Step 2).
+- `CORS_ORIGIN` — Optional comma-separated extra allowed browser origins (defaults cleanly to same-host + `https://krikbuzz-live-yaj1.onrender.com`).
+- `LOAD_SHED_LAG_MS` — Optional event-loop p95 lag threshold in ms (`250` default) before shedding non-critical `/ask`, `/summary`, `POST /chat`, `POST /reactions` with `503`.
+- `LOG_FORMAT` — Optional (`json` automatically used when `NODE_ENV=production`).
 
-*(Note: After saving any env var changes in Render, trigger **Manual Deploy → Deploy latest commit** or wait for automatic restart.)*
+*(Note: After saving any new env vars in Render, wait for the auto-restart or click **Manual Deploy → Deploy latest commit** and confirm the latest `main` commit hash is active in Render Events.)*
 
 ---
 
@@ -44,10 +47,10 @@ Confirm these environment variables in your Render dashboard (**Settings → Env
 
 - **Redis (`REDIS_URL`) — Optional for Free Single-Instance Render:**
   1. Single-instance Render Free works with `REDIS_URL` unset (`src/ws/pubsub.ts` uses `createLocalBroadcastBus()`).
-  2. To test managed Redis Pub/Sub across multiple instances: create a free database on Upstash Redis (`https://upstash.com`), copy the TLS `rediss://...` URI, set `REDIS_URL` on Render / two local instances, and boot both pointing to the same `DATABASE_URL` + `REDIS_URL`.
+  2. To prove managed Redis Pub/Sub across multiple live instances: create a free database on Upstash Redis (`https://upstash.com`), copy its TLS `rediss://...` URI into `REDIS_URL`, and boot two instances sharing `DATABASE_URL` + `REDIS_URL`.
 - **Wicket Notifications:**
-  - **Already built (no keys needed):** In-tab `"Enable Alerts"` button (`web/src/pages/MatchCentrePage.tsx`) uses the browser `Notification` API for live wickets while a tab is open.
-  - **Closed-tab Background Web Push (not enabled):** Requires generating Web Push VAPID keys (`npx web-push generate-vapid-keys`), storing `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` + user push subscriptions in Postgres, and handling `push` events in `web/public/sw.js`. Currently marked **UNVERIFIED** (see Step 6).
+  - **Built-in (no keys needed):** In-tab `"Enable Alerts"` button (`web/src/pages/MatchCentrePage.tsx`) uses browser `Notification` API for live wickets while open.
+  - **Closed-tab Background Web Push (omitted):** Would require generating VAPID keys (`npx web-push generate-vapid-keys`), storing user push subscriptions in Postgres, and handling `push` events in `web/public/sw.js`. Marked **UNVERIFIED** (Step 6).
 
 ---
 
@@ -55,70 +58,61 @@ Confirm these environment variables in your Render dashboard (**Settings → Env
 
 Create free HTTP monitors at `https://uptimerobot.com`:
 1. **Primary Keep-Alive Monitor (Required):**
-   - Type: `HTTP(s)`
    - URL: `https://krikbuzz-live-yaj1.onrender.com/api/health`
-   - Monitoring Interval: `5 minutes`
-   - Expected response: HTTP `200` with keyword `"status":"ok"`
+   - Interval: `5 minutes`
+   - Keyword / Status: HTTP `200`, `"status":"ok"`
 2. **Database Health Monitor (Optional Secondary Check):**
-   - Type: `HTTP(s)`
    - URL: `https://krikbuzz-live-yaj1.onrender.com/api/health/db`
-   - Monitoring Interval: `5 minutes` (or `10 minutes`)
-   - Expected response: HTTP `200` with keyword `"db":"ok"`
+   - Interval: `5 minutes` (or `10 minutes`)
+   - Keyword / Status: HTTP `200`, `"db":"ok"`
 
 ---
 
 ## 4. Run the 50-Client WebSocket Load Test Against the Live URL
 
-Run from your local workspace once Render finishes deploying your latest commit and `GEMINI_API_KEY` / `GROQ_API_KEY` (optional) are active:
+Run from your local workspace once Render finishes deploying the latest commit:
 
 ```bash
 npm run loadtest -- https://krikbuzz-live-yaj1.onrender.com --clients=50 --duration=20
 ```
 
-Record the printed summary (`connected`, `missing`, `duplicates`, `gaps`, `p95`, and `max` latency).
+Record `clientsConnected`, `missingDeliveries`, `duplicateDeliveries`, `seqGaps`, `persistToReceiveMs.p95`, and `persistToReceiveMs.max`.
 
 ---
 
 ## 5. Final Live Verification Checklist
 
-Run these checks right before submitting:
-
-1. **Repo & Git Hygiene Check:**
-   - Open `https://github.com/HariCharan366/Krikbuzz-Live` in an **incognito** window to confirm the repository is **Public**.
-   - Verify `.env` is NOT present in GitHub (`git ls-files .env` is empty; only `.env.example` is tracked).
-2. **Health & Summary Smoke Endpoints:**
-   - Visit `https://krikbuzz-live-yaj1.onrender.com/api/health` → `{"status":"ok"}`.
-   - Visit `https://krikbuzz-live-yaj1.onrender.com/api/health/db` → `{"status":"ok","db":"ok"}`.
-   - Visit `https://krikbuzz-live-yaj1.onrender.com/api/matches/demo/summary` → JSON (`200`).
+1. **GitHub Visibility & Secret Hygiene:**
+   - Open `https://github.com/HariCharan366/Krikbuzz-Live` in an **incognito** window and confirm it is **Public**.
+   - Confirm `.env` is absent on GitHub (only `.env.example` exists).
+2. **Live Endpoints Smoke Check (Render deployed commit):**
+   - `GET /api/health` → `{"status":"ok"}`
+   - `GET /api/health/db` → `{"status":"ok","db":"ok"}`
+   - `GET /api/matches/demo/summary` → JSON (`200`)
+   - `GET /api/matches/demo/insights` → JSON (`200`) with `winPct` and `keyMoments`
+   - Login as admin (`SEED_ADMIN_EMAIL`) → `GET /api/metrics` returns live `wsConnections`, `broadcastLatencyMs`, `llmQueueDepth`.
 3. **Desktop Incognito Check:**
-   - Open `https://krikbuzz-live-yaj1.onrender.com` in incognito.
-   - Verify score advances automatically every ~2.5 s with `LIVE` indicator and commentary.
-   - Test **Signup** (create a new fan user) and **Admin login** (`SEED_ADMIN_EMAIL` + your admin password) in another incognito profile; verify admin `+1 Ball` button works while fan users do not see/cannot call `/simulate`.
+   - Verify live score ticks automatically every ~2.5 s with `LIVE` indicator and animated boundary/wicket moments.
+   - Switch Dark ↔ Light themes; inspect **Card** (SVG over chart, wagon wheel, batting/bowling scorecards, FoW, partnerships) and **Insights** (win probability, formula, key moments, AI summary).
+   - Sign up as a new fan account (`fan` role forced), confirm admin `+1 Ball` only appears for admin login.
 4. **Two Phones / Two Devices Interactive Test (`360 px` mobile layout):**
-   - Phone 1 (logged in as Fan A) & Phone 2 (logged in as Fan B or Admin):
-     - Confirm clean `360 px` mobile layout (no horizontal scroll).
-     - Place an over prediction in **Pred (`Ov N`)** tab on Phone 1; wait for over transition -> check **Board** tab updates live on both phones.
-     - Send a clean chat message -> appears instantly on Phone 2.
-     - Send an abusive test word -> blocked with HTTP `422`.
-     - Ask a grounded question in **Ask** (e.g. `"Who is the top scorer?"`) + test the **Voice** mic button on Android Chrome/Safari if supported.
-     - Click **Enable Alerts** on Scoreboard banner and observe a live wicket notification when a wicket falls.
-     - Turn on Airplane Mode briefly -> observe yellow **Offline mode** banner and PWA cached `/api/matches` / scorecard availability; turn network back on -> confirm yellow WS **Reconnecting...** recovers cleanly with zero missed balls.
-5. **Run Live 50-Client Load Test:** Run the command in Step 4 and verify `0` missing balls and `< 1000 ms` delivery delay.
+   - Phone 1 (Fan A) & Phone 2 (Fan B):
+     - Confirm clean `360 px` layout (zero horizontal scrolling across all 7 tabs & both themes).
+     - React with 🔥/👏 on a ball -> live reaction count updates on Phone 2.
+     - Place an over prediction -> verify lock at 1st ball, settlement after over, **Fan of the Over** badge, streak & accuracy % on **Board**.
+     - Send clean chat + verify abusive test word returns `422` + verify `<script>alert(1)</script>` displays harmlessly as text.
+     - Test **Ask** + **Voice** mic button if supported by browser.
+     - Enable **Wicket Browser Alerts** (`Notification` prompt) + toggle Airplane Mode briefly to observe offline banner, cached scorecard, and automatic **Catch Up** summary banner on reconnect.
+5. **Run Step 4 Live Load Test** (`50` clients against Render URL).
 
 ---
 
 ## 6. What Is Currently UNVERIFIED (Honest Status)
 
-Everything below could not be verified autonomously on this Windows machine without your live cloud deployment, external paid/managed accounts, or interactive browser UI:
-
-1. **Managed External Redis (`REDIS_URL`) Across Live Cloud Instances (`UNVERIFIED`):**
-   - Verified locally with 2 HTTP/WS/Simulator instances connected to Supabase `krikbuzz_test` and an in-process RESP2 TCP Pub/Sub broker (`tests/redis.pubsub.test.ts`). Not verified against Upstash / managed cloud Redis on Render.
-2. **Closed-Tab Server Web Push Notifications (`UNVERIFIED`):**
-   - Requires VAPID public/private keys + push subscription table + background worker delivery, which were intentionally omitted without keys. Only open-tab browser `Notification` API wicket alerts are implemented.
-3. **Interactive Browser Flows — PWA Offline Reload, `Notification` Prompt, Web Speech `Voice Ask`, Real `360 px` Phones, Two-Phone Sync (`UNVERIFIED`):**
-   - TypeScript & Vite production bundles compiled cleanly (`web/public/sw.js`, `manifest.webmanifest`, `AskPanel.tsx`, `MatchCentrePage.tsx`), and local headless Vitest + 50-client WS loadtest + 10-min WS soak passed; interactive real-browser rendering and permissions require your check in Step 5.
-4. **Live Render Deploy After Phase 7 Push + 50-Client Live Load Test (`UNVERIFIED` until Step 4–5 run):**
-   - Live Render endpoints up through Phase 5 (`f2a5a3c`) and build pushes cleanly, while Phase 7 live verification on `https://krikbuzz-live-yaj1.onrender.com` and the 50-client live-URL load test should be confirmed once Render finishes building the latest commit.
+1. **Managed Cloud Redis (`REDIS_URL`) Across Multi-Node Render Instances (`UNVERIFIED`):** Verified locally with 2 HTTP/WS/Simulator instances + in-process RESP2 TCP broker (`tests/redis.pubsub.test.ts`), not against Upstash / live multi-node Render.
+2. **Closed-Tab Background Web Push Notifications (`UNVERIFIED`):** Requires VAPID keys + subscription table + service-worker push handler (only open-tab `Notification` API is implemented).
+3. **Interactive Real-Phone Browser Session Flows (`UNVERIFIED`):** Touch interaction across two physical phones, real mobile `Notification` permissions, Voice Ask mobile mic, and Airplane Mode PWA offline reload need manual checking in Step 5.
+4. **50-Client Live-URL Load Test (`UNVERIFIED` until Step 4 run):** Local 50-client test passed (`0` missing, `p95=434 ms`), while hitting the public Render URL from your network runs in Step 4.
 
 ---
 
