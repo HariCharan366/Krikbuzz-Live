@@ -1,3 +1,4 @@
+import type { InningsSummary } from './api';
 import type { BallRecord } from './scoring';
 
 export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'error';
@@ -8,6 +9,7 @@ export type WsServerMessage =
   | { type: 'commentary'; seq: number; commentary: string }
   | { type: 'chat'; message: { id: number; matchId: string; userId: number; userName: string; text: string; createdAt: string } }
   | { type: 'leaderboard'; matchId: string }
+  | { type: 'innings_summary'; summary: InningsSummary }
   | { type: 'error'; error: string };
 
 export interface MatchWsClientOptions {

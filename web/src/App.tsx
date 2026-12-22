@@ -11,6 +11,20 @@ export function App() {
   const [bootLoading, setBootLoading] = useState(true);
   const [screen, setScreen] = useState<Screen>('live');
   const [activeMatchId, setActiveMatchId] = useState('demo');
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -103,6 +117,14 @@ export function App() {
         </header>
 
         <main id="main-content" tabIndex={-1} className="focus:outline-none">
+          {!isOnline && (
+            <div
+              role="status"
+              className="mb-3 rounded-xl border border-amber-500/40 bg-amber-950/50 px-3.5 py-2 text-xs text-amber-200"
+            >
+              Offline mode — live updates pause until connection returns; cached scorecards remain viewable.
+            </div>
+          )}
           {bootLoading ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-center text-sm text-slate-400">
               Loading session...

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AskPanel } from '../components/AskPanel';
 import { BallFeed } from '../components/BallFeed';
 import { ChatPanel } from '../components/ChatPanel';
+import { InningsSummaryCard } from '../components/InningsSummaryCard';
 import { LeaderboardPanel } from '../components/LeaderboardPanel';
 import { PredictionPanel } from '../components/PredictionPanel';
 import { Scoreboard } from '../components/Scoreboard';
@@ -10,6 +11,7 @@ import {
   ApiError,
   type AuthUser,
   type ChatMessageRecord,
+  type InningsSummary,
   type LeaderboardEntry,
   type MatchDetailResponse,
   type PredictionRecord,
@@ -48,8 +50,14 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
 
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
+  const [summaries, setSummaries] = useState<InningsSummary[]>([]);
+  const [wicketAlerts, setWicketAlerts] = useState(false);
+  const [notifyStatus, setNotifyStatus] = useState<string | null>(null);
 
   const wsClientRef = useRef<ReturnType<typeof createMatchWsClient> | null>(null);
+  const wicketAlertsRef = useRef(false);
+  wicketAlertsRef.current = wicketAlerts;
+  const wsReadyForAlertsRef = useRef(false);
 
   const loadLeaderboard = useCallback(async () => {
     setLbLoading(true);
@@ -121,6 +129,18 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         setScriptId(detail.match.currentScriptId);
         setBalls(detail.balls);
         setLoading(false);
+        wsReadyForAlertsRef.current = false;
+
+        if (detail.scoreboard.innings1.isComplete || detail.scoreboard.innings2?.isComplete) {
+          void api
+            .matchSummary(matchId)
+            .then((res) => {
+              if (!cancelled) setSummaries(res.summaries);
+            })
+            .catch(() => {});
+        } else {
+          setSummaries([]);
+        }
 
         const maxLoadedSeq =
           detail.balls.length > 0 ? detail.balls[detail.balls.length - 1].seq : 0;
@@ -130,10 +150,19 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
           matchId,
           initialLastSeq: maxLoadedSeq,
           onStateChange: (state) => {
-            if (!cancelled) setWsState(state);
+            if (!cancelled) {
+              setWsState(state);
+              if (state !== 'connected') {
+                wsReadyForAlertsRef.current = false;
+              }
+            }
           },
           onMessage: (msg) => {
             if (cancelled) return;
+            if (msg.type === 'connected') {
+              wsReadyForAlertsRef.current = true;
+              return;
+            }
             if (msg.type === 'ball') {
               const incoming: BallRecord = {
                 seq: msg.seq,
@@ -159,10 +188,24 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 createdAt: msg.createdAt,
               };
 
+              if (
+                incoming.isWicket &&
+                wsReadyForAlertsRef.current &&
+                wicketAlertsRef.current &&
+                typeof Notification !== 'undefined' &&
+                Notification.permission === 'granted'
+              ) {
+                const who = incoming.dismissedBatter || incoming.striker;
+                new Notification(`WICKET! ${who} out`, {
+                  body: `Innings ${incoming.innings} · Over ${incoming.over}.${incoming.deliveryInOver} (${incoming.bowler})`,
+                });
+              }
+
               setCycle((prevCycle) => {
                 if (incoming.cycle > prevCycle) {
                   setScriptId(incoming.scriptId);
                   setBalls([incoming]);
+                  setSummaries([]);
                   void loadMyPredictionsRef.current();
                   return incoming.cycle;
                 }
@@ -171,6 +214,14 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                   return [...prevBalls, incoming].sort((a, b) => a.seq - b.seq);
                 });
                 return prevCycle;
+              });
+            } else if (msg.type === 'innings_summary') {
+              setSummaries((prev) => {
+                const filtered = prev.filter(
+                  (s) =>
+                    !(s.cycle === msg.summary.cycle && s.innings === msg.summary.innings),
+                );
+                return [...filtered, msg.summary].sort((a, b) => a.innings - b.innings);
               });
             } else if (msg.type === 'commentary') {
               setBalls((prev) =>
@@ -260,9 +311,58 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     );
   }
 
+  async function toggleWicketAlerts() {
+    setNotifyStatus(null);
+    if (typeof Notification === 'undefined') {
+      setNotifyStatus('Browser notifications are not supported on this device.');
+      return;
+    }
+    if (wicketAlerts) {
+      setWicketAlerts(false);
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setWicketAlerts(true);
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      setNotifyStatus('Notification permission is blocked in browser settings.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === 'granted') {
+      setWicketAlerts(true);
+    } else {
+      setNotifyStatus('Notification permission was not granted.');
+    }
+  }
+
   return (
     <div className="space-y-4">
       <Scoreboard scoreboard={scoreboard} wsState={wsState} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2 text-xs">
+        <span className="text-slate-300">Live Wicket Browser Alerts</span>
+        <button
+          type="button"
+          onClick={() => void toggleWicketAlerts()}
+          aria-pressed={wicketAlerts}
+          className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+            wicketAlerts
+              ? 'bg-emerald-500 text-slate-950'
+              : 'border border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'
+          }`}
+        >
+          {wicketAlerts ? 'Alerts On' : 'Enable Alerts'}
+        </button>
+      </div>
+      {notifyStatus && (
+        <p role="status" className="text-xs text-amber-300">
+          {notifyStatus}
+        </p>
+      )}
+
+      {summaries.length > 0 && <InningsSummaryCard summaries={summaries} />}
 
       {!user && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-2.5 text-xs text-slate-300">

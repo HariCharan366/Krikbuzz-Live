@@ -1,5 +1,27 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type AuthUser } from '../lib/api';
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
 
 interface AskPanelProps {
   matchId: string;
@@ -19,6 +41,23 @@ export function AskPanel({ matchId, user, onRequireLogin }: AskPanelProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<Array<{ q: string; a: string }>>([]);
+  const [listening, setListening] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechSupported = getSpeechRecognitionCtor() !== null;
+  const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+  function speakText(text: string) {
+    if (!speakReplies || !ttsSupported) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = 1.02;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // Ignore browser TTS errors
+    }
+  }
 
   async function submitQuestion(text: string) {
     const trimmed = text.trim();
@@ -30,11 +69,47 @@ export function AskPanel({ matchId, user, onRequireLogin }: AskPanelProps) {
       const res = await api.askMatch(matchId, trimmed);
       setHistory((prev) => [{ q: trimmed, a: res.answer }, ...prev].slice(0, 10));
       setQuestion('');
+      speakText(res.answer);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to answer right now');
     } finally {
       setLoading(false);
     }
+  }
+
+  function handleVoiceAsk() {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setError('Voice input is not supported in this browser.');
+      return;
+    }
+    setError(null);
+    const recognition = new Ctor();
+    recognition.lang = 'en-IN';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim() ?? '';
+      if (transcript) {
+        setQuestion(transcript);
+        void submitQuestion(transcript);
+      }
+    };
+    recognition.onerror = () => {
+      setListening(false);
+      setError('Could not capture voice input. Try typing or check mic permission.');
+    };
+    recognition.onend = () => {
+      setListening(false);
+    };
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
   }
 
   function handleSubmit(e: FormEvent) {
@@ -82,9 +157,22 @@ export function AskPanel({ matchId, user, onRequireLogin }: AskPanelProps) {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-2">
-            <label htmlFor="ask-input" className="block text-xs font-medium text-slate-300">
-              Your question
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="ask-input" className="block text-xs font-medium text-slate-300">
+                Your question
+              </label>
+              {ttsSupported && (
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={speakReplies}
+                    onChange={(e) => setSpeakReplies(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-emerald-500"
+                  />
+                  Speak answers
+                </label>
+              )}
+            </div>
             <div className="flex gap-2">
               <input
                 id="ask-input"
@@ -95,6 +183,22 @@ export function AskPanel({ matchId, user, onRequireLogin }: AskPanelProps) {
                 placeholder="e.g. How did over 3 go?"
                 className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
               />
+              {speechSupported && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  aria-pressed={listening}
+                  aria-label={listening ? 'Stop listening' : 'Ask by voice'}
+                  onClick={handleVoiceAsk}
+                  className={`shrink-0 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                    listening
+                      ? 'border-rose-400 bg-rose-500/20 text-rose-200'
+                      : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'
+                  } disabled:opacity-50`}
+                >
+                  {listening ? 'Listening...' : 'Voice'}
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={loading || !question.trim()}
