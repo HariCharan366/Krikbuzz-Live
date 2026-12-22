@@ -4,6 +4,7 @@ import { config } from './config.js';
 import { runMigrations } from './db/migrate.js';
 import { closePool, getPool } from './db/pool.js';
 import { seedDatabase } from './db/seed.js';
+import { defaultSimulator } from './engine/simulator.js';
 import { attachWebSocketHub } from './ws/hub.js';
 
 async function ensureBootstrapped(): Promise<void> {
@@ -27,7 +28,7 @@ async function ensureBootstrapped(): Promise<void> {
 async function main(): Promise<void> {
   await ensureBootstrapped();
 
-  const app = createApp();
+  const app = createApp(defaultSimulator);
   const server = http.createServer(app);
   const wsHub = attachWebSocketHub(server);
 
@@ -38,12 +39,15 @@ async function main(): Promise<void> {
     });
   });
 
+  await defaultSimulator.start();
+
   let shuttingDown = false;
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[server] ${signal} received, shutting down cleanly...`);
 
+    await defaultSimulator.stop();
     await wsHub.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await closePool();

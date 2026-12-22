@@ -98,6 +98,11 @@ export function resolveDatabaseTarget(input: DatabaseTargetInput): ResolvedDatab
   }
 
   normalizeConnectionTarget(input.databaseUrl);
+  if (input.nodeEnv !== 'production' && prodSchema.toLowerCase() === 'public') {
+    throw new Error(
+      'Refusing to run against schema "public" outside NODE_ENV=production. Set DB_SCHEMA=krikbuzz_dev in .env.',
+    );
+  }
   return {
     connectionString: input.databaseUrl.trim(),
     schema: prodSchema,
