@@ -4,12 +4,10 @@ import type {
   BatterStats,
   BowlerStats,
   ExtrasType,
-  FallOfWicket,
   InningsScoreboard,
   MatchScoreboard,
   OpenPredictionWindow,
   OverSummary,
-  PartnershipSummary,
   PredictionBucket,
   ShotZoneBreakdown,
 } from './types.js';
