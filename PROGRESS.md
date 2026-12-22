@@ -22,12 +22,14 @@
 - **Deployed & Verified on Render (`649fe45`):** `GET https://krikbuzz-live-yaj1.onrender.com/api/matches` returned `HTTP 200` with live `demo` match advancing balls (`lastSeq: 2`, `Mumbai Mavericks vs Chennai Chargers`).
 - **Local tests:** `npm test` passed (`6/6` files, `31/31` tests in `krikbuzz_test`); `krikbuzz_dev` migrated & seeded cleanly.
 
-### Phase 3 — WebSocket Replay Hub & Live Match UI (`VERIFIED` locally; push pending)
-- **Status:** `VERIFIED` (gap-free buffer+replay+dedup WS hub, ping/pong heartbeat, slow-socket drop, `wsClient.ts` backoff+jitter never sending `since=0`, live `Scoreboard`, `BallFeed`, `MatchesPage`, `MatchCentrePage`).
-- **Tests:** `tests/ws.reconnect.test.ts` (reconnect with `?since=`, omit `since` = current cycle only, concurrent replay race, missed-heartbeat eviction).
+### Phase 3 — WebSocket Replay Hub & Live Match UI (`VERIFIED`)
+- **Deployed on Render (`a2ba31f`):** Verified live `/api/matches/demo` advancing every 2.5 s with `openPrediction` and full cycle state (`HTTP 200`).
+- **Tests:** `tests/ws.reconnect.test.ts` (4/4 passing).
 
-### Phase 4 — Over Predictions & Live Leaderboard
-- **Status:** Pending
+### Phase 4 — Over Predictions & Live Leaderboard (`VERIFIED` locally; push pending)
+- **Status:** `VERIFIED` (`npm run typecheck`, `npm run build`, and all `8/8` Vitest files / `37/37` tests passing in `krikbuzz_test`).
+- **Implemented:** `src/engine/predictions.ts`, `src/routes/predictions.ts`, simulator automatic idempotent settlement + WS `leaderboard` broadcast, `PredictionPanel.tsx`, `LeaderboardPanel.tsx`.
+- **Tests:** `tests/predictions.test.ts` (`401`/`400`/`409` locked & duplicate, `10`/`3`/`0` scoring, idempotent double-settlement check).
 
 ### Phase 5 — Realtime Chat, Multilingual Moderation & Dual-Provider AI
 - **Status:** Pending

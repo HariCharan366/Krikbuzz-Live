@@ -1,10 +1,32 @@
-import type { BallRecord, MatchScoreboard, MatchSummary } from './scoring';
+import type { BallRecord, MatchScoreboard, MatchSummary, PredictionBucket } from './scoring';
 
 export interface AuthUser {
   id: number;
   email: string;
   name: string;
   role: 'fan' | 'admin';
+}
+
+export interface PredictionRecord {
+  id: number;
+  userId: number;
+  matchId: string;
+  cycle: number;
+  innings: 1 | 2;
+  over: number;
+  bucket: PredictionBucket;
+  points: number | null;
+  settledAt: string | null;
+  createdAt: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: number;
+  name: string;
+  totalPoints: number;
+  predictionsCount: number;
+  exactHits: number;
 }
 
 export interface AuthResponse {
@@ -98,5 +120,24 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(body),
       },
+    ),
+  myPredictions: (matchId: string) =>
+    request<{ cycle: number; predictions: PredictionRecord[] }>(
+      `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+    ),
+  placePrediction: (
+    matchId: string,
+    payload: { innings: 1 | 2; over: number; bucket: PredictionBucket },
+  ) =>
+    request<{ prediction: PredictionRecord }>(
+      `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  leaderboard: (matchId: string) =>
+    request<{ leaderboard: LeaderboardEntry[] }>(
+      `/api/matches/${encodeURIComponent(matchId)}/leaderboard`,
     ),
 };

@@ -1,9 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BallFeed } from '../components/BallFeed';
+import { LeaderboardPanel } from '../components/LeaderboardPanel';
+import { PredictionPanel } from '../components/PredictionPanel';
 import { Scoreboard } from '../components/Scoreboard';
-import { api, ApiError, type AuthUser, type MatchDetailResponse } from '../lib/api';
+import {
+  api,
+  ApiError,
+  type AuthUser,
+  type LeaderboardEntry,
+  type MatchDetailResponse,
+  type PredictionRecord,
+} from '../lib/api';
 import { deriveMatchScoreboard, type BallRecord } from '../lib/scoring';
 import { createMatchWsClient, type WsConnectionState } from '../lib/wsClient';
+
+type MatchTab = 'feed' | 'predict' | 'leaderboard';
 
 interface MatchCentrePageProps {
   matchId: string;
@@ -19,10 +30,56 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [wsState, setWsState] = useState<WsConnectionState>('connecting');
+  const [activeTab, setActiveTab] = useState<MatchTab>('feed');
+
+  const [predictions, setPredictions] = useState<PredictionRecord[]>([]);
+  const [predLoading, setPredLoading] = useState(false);
+
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [lbLoading, setLbLoading] = useState(true);
+  const [lbError, setLbError] = useState<string | null>(null);
+
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
 
   const wsClientRef = useRef<ReturnType<typeof createMatchWsClient> | null>(null);
+
+  const loadLeaderboard = useCallback(async () => {
+    setLbLoading(true);
+    setLbError(null);
+    try {
+      const res = await api.leaderboard(matchId);
+      setLeaderboard(res.leaderboard);
+    } catch (err) {
+      setLbError(err instanceof ApiError ? err.message : 'Unable to load leaderboard');
+    } finally {
+      setLbLoading(false);
+    }
+  }, [matchId]);
+
+  const loadMyPredictions = useCallback(async () => {
+    if (!user) {
+      setPredictions([]);
+      return;
+    }
+    setPredLoading(true);
+    try {
+      const res = await api.myPredictions(matchId);
+      setPredictions(res.predictions);
+    } catch {
+      // Keep UI usable if prediction history temporarily fails
+    } finally {
+      setPredLoading(false);
+    }
+  }, [matchId, user]);
+
+  useEffect(() => {
+    void loadLeaderboard();
+  }, [loadLeaderboard]);
+
+  useEffect(() => {
+    void loadMyPredictions();
+  }, [loadMyPredictions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,6 +137,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 if (incoming.cycle > prevCycle) {
                   setScriptId(incoming.scriptId);
                   setBalls([incoming]);
+                  void loadMyPredictions();
                   return incoming.cycle;
                 }
                 setBalls((prevBalls) => {
@@ -92,6 +150,9 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
               setBalls((prev) =>
                 prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: msg.commentary } : b)),
               );
+            } else if (msg.type === 'leaderboard') {
+              void loadLeaderboard();
+              void loadMyPredictions();
             }
           },
         });
@@ -109,7 +170,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       wsClientRef.current?.close();
       wsClientRef.current = null;
     };
-  }, [matchId]);
+  }, [matchId, loadLeaderboard, loadMyPredictions]);
 
   const scoreboard = useMemo(() => {
     if (!matchMeta) return null;
@@ -132,6 +193,8 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     try {
       const res = await api.simulate(matchId, { action: 'step', count });
       setAdminMessage(`Simulated ${res.balls.length} ball(s) (latest seq #${res.scoreboard.lastSeq})`);
+      void loadLeaderboard();
+      void loadMyPredictions();
     } catch (err) {
       setAdminMessage(err instanceof ApiError ? err.message : 'Simulate failed');
     } finally {
@@ -203,14 +266,79 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         </div>
       )}
 
-      <section aria-label="Ball by ball commentary feed" className="space-y-2">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
-            Ball Feed ({balls.length})
-          </h2>
-        </div>
-        <BallFeed balls={balls} />
-      </section>
+      <div
+        role="tablist"
+        aria-label="Match centre panels"
+        className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-xs"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'feed'}
+          onClick={() => setActiveTab('feed')}
+          className={`rounded-lg px-2 py-2 font-semibold transition ${
+            activeTab === 'feed'
+              ? 'bg-emerald-500 text-slate-950'
+              : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          Feed ({balls.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'predict'}
+          onClick={() => setActiveTab('predict')}
+          className={`rounded-lg px-2 py-2 font-semibold transition ${
+            activeTab === 'predict'
+              ? 'bg-emerald-500 text-slate-950'
+              : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          Predict (Ov {scoreboard.openPrediction.over})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'leaderboard'}
+          onClick={() => setActiveTab('leaderboard')}
+          className={`rounded-lg px-2 py-2 font-semibold transition ${
+            activeTab === 'leaderboard'
+              ? 'bg-emerald-500 text-slate-950'
+              : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          Leaderboard
+        </button>
+      </div>
+
+      {activeTab === 'feed' && (
+        <section aria-label="Ball by ball commentary feed">
+          <BallFeed balls={balls} />
+        </section>
+      )}
+
+      {activeTab === 'predict' && (
+        <PredictionPanel
+          matchId={matchId}
+          user={user}
+          openPrediction={scoreboard.openPrediction}
+          predictions={predictions}
+          loading={predLoading}
+          onPredicted={() => void loadMyPredictions()}
+          onRequireLogin={onRequireLogin}
+        />
+      )}
+
+      {activeTab === 'leaderboard' && (
+        <LeaderboardPanel
+          entries={leaderboard}
+          loading={lbLoading}
+          error={lbError}
+          currentUserId={user?.id}
+          onRefresh={() => void loadLeaderboard()}
+        />
+      )}
     </div>
   );
 }
