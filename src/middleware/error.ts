@@ -30,6 +30,16 @@ export function errorHandler(
     return;
   }
 
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    ((err as { type?: string }).type === 'entity.too.large' ||
+      (err as { status?: number }).status === 413)
+  ) {
+    res.status(413).json({ error: 'Request payload too large' });
+    return;
+  }
+
   if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
     res.status(400).json({ error: 'Invalid JSON request body' });
     return;

@@ -27,7 +27,52 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
   const simulator = options.simulator ?? defaultSimulator;
   const app = express();
 
+  app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Vary', 'Origin');
+      let allowed = false;
+      if (config.corsOrigins.includes('*') || config.corsOrigins.includes(origin)) {
+        allowed = true;
+      } else {
+        try {
+          const parsed = new URL(origin);
+          const reqHost = req.get('host');
+          if (
+            (reqHost && parsed.host === reqHost) ||
+            origin === 'https://krikbuzz-live-yaj1.onrender.com' ||
+            (config.nodeEnv !== 'production' &&
+              (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
+          ) {
+            allowed = true;
+          }
+        } catch {
+          allowed = false;
+        }
+      }
+
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '100kb' }));
 
   app.use('/api', healthRouter);

@@ -28,6 +28,7 @@ const envSchema = z.object({
   GROQ_RPM: z.coerce.number().int().min(1).default(10),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(500).default(6_000),
   REDIS_URL: z.string().optional(),
+  CORS_ORIGIN: z.string().optional(),
 });
 
 export type AppConfig = ReturnType<typeof loadConfig>;
@@ -91,6 +92,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       timeoutMs: parsed.LLM_TIMEOUT_MS,
     },
     redisUrl: parsed.REDIS_URL?.trim() || undefined,
+    corsOrigins: (parsed.CORS_ORIGIN ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
   };
 }
 
