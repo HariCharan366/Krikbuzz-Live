@@ -67,6 +67,23 @@ describe('testGuard & advisory lock isolation', () => {
     expect(() => assertValidSchemaName('krikbuzz_test; DROP TABLE users')).toThrow(/Invalid PostgreSQL schema/);
   });
 
+  it('refuses development schema "public" outside production and allows krikbuzz_dev', () => {
+    expect(() =>
+      resolveDatabaseTarget({
+        nodeEnv: 'development',
+        databaseUrl: PROD_URL,
+        dbSchema: 'public',
+      }),
+    ).toThrow(/schema "public" outside NODE_ENV=production/i);
+
+    const devResolved = resolveDatabaseTarget({
+      nodeEnv: 'development',
+      databaseUrl: PROD_URL,
+      dbSchema: 'krikbuzz_dev',
+    });
+    expect(devResolved.schema).toBe('krikbuzz_dev');
+  });
+
   it('produces non-colliding database-wide advisory lock keys between live and test environments', () => {
     const prodLock = computeMatchAdvisoryLockKeys('production', 'public', 'demo');
     const devLock = computeMatchAdvisoryLockKeys('development', 'public', 'demo');
