@@ -4,11 +4,14 @@ import type {
   BatterStats,
   BowlerStats,
   ExtrasType,
+  FallOfWicket,
   InningsScoreboard,
   MatchScoreboard,
   OpenPredictionWindow,
   OverSummary,
+  PartnershipSummary,
   PredictionBucket,
+  ShotZoneBreakdown,
 } from './types.js';
 
 export const MAX_T20_OVERS = 20;
@@ -101,6 +104,26 @@ export function rotateStrikeAfterBall(params: {
   return { striker: currentStriker, nonStriker: currentNonStriker };
 }
 
+const SECTOR_LABELS = [
+  'Fine Leg',
+  'Square Leg',
+  'Mid-Wicket',
+  'Long-On',
+  'Cover',
+  'Point',
+] as const;
+
+function emptyShotZones(): ShotZoneBreakdown {
+  return {
+    dots: 0,
+    singlesAndDoubles: 0,
+    boundaries4: 0,
+    maximums6: 0,
+    extras: 0,
+    sectors: SECTOR_LABELS.map((label) => ({ label, runs: 0, balls: 0 })),
+  };
+}
+
 function emptyInnings(
   innings: 1 | 2,
   battingTeam: string,
@@ -126,6 +149,9 @@ function emptyInnings(
     batters: {},
     bowlers: {},
     oversList: [],
+    fallOfWickets: [],
+    partnerships: [],
+    shotZones: emptyShotZones(),
     isComplete: false,
   };
 }
@@ -171,6 +197,9 @@ function applyBallsToInnings(
   if (balls.length === 0) return inn;
 
   const overMap = new Map<number, OverSummary>();
+  let activePair: [string, string] | null = null;
+  let partnershipRuns = 0;
+  let partnershipBalls = 0;
 
   for (let i = 0; i < balls.length; i += 1) {
     const ball = balls[i];
@@ -179,9 +208,42 @@ function applyBallsToInnings(
     const legal = isLegalDelivery(ball.extrasType);
     const totalOnBall = ball.runsOffBat + ball.extrasRuns;
 
+    const sortedPair = [ball.striker, ball.nonStriker].sort() as [string, string];
+    if (!activePair) {
+      activePair = sortedPair;
+    }
+
     inn.runs += totalOnBall;
     if (legal) inn.legalBalls += 1;
     if (ball.isWicket) inn.wickets += 1;
+
+    partnershipRuns += totalOnBall;
+    if (ball.extrasType !== 'wide') partnershipBalls += 1;
+
+    if (ball.extrasType !== 'none') {
+      inn.shotZones.extras += 1;
+    } else if (ball.runsOffBat === 0) {
+      inn.shotZones.dots += 1;
+    } else if (ball.runsOffBat === 4) {
+      inn.shotZones.boundaries4 += 1;
+    } else if (ball.runsOffBat === 6) {
+      inn.shotZones.maximums6 += 1;
+    } else {
+      inn.shotZones.singlesAndDoubles += 1;
+    }
+
+    if (ball.runsOffBat > 0) {
+      let sectorIdx = 0;
+      if (ball.runsOffBat === 6) {
+        sectorIdx = ball.deliveryInOver % 2 === 0 ? 3 : 2;
+      } else if (ball.runsOffBat === 4) {
+        sectorIdx = ball.deliveryInOver % 2 === 0 ? 4 : 1;
+      } else {
+        sectorIdx = (ball.runsOffBat + ball.deliveryInOver) % SECTOR_LABELS.length;
+      }
+      inn.shotZones.sectors[sectorIdx].runs += ball.runsOffBat;
+      inn.shotZones.sectors[sectorIdx].balls += 1;
+    }
 
     // Ensure both batters on crease exist in batters map
     const strikerStat = getOrCreateBatter(inn.batters, ball.striker);
@@ -204,6 +266,24 @@ function applyBallsToInnings(
         ball.wicketKind === 'run_out'
           ? 'run out'
           : `${ball.wicketKind ?? 'out'} b ${ball.bowler}`;
+
+      inn.fallOfWickets.push({
+        wicketNumber: inn.wickets,
+        runs: inn.runs,
+        over: formatOvers(inn.legalBalls),
+        batter: outName,
+        bowler: ball.bowler,
+      });
+
+      inn.partnerships.push({
+        batters: activePair,
+        runs: partnershipRuns,
+        balls: partnershipBalls,
+        brokenByWicket: inn.wickets,
+      });
+      activePair = null;
+      partnershipRuns = 0;
+      partnershipBalls = 0;
     }
 
     const bowlerStat = getOrCreateBowler(inn.bowlers, ball.bowler);
@@ -268,6 +348,15 @@ function applyBallsToInnings(
     if (inningsEnded) {
       inn.isComplete = true;
     }
+  }
+
+  if (activePair && (partnershipBalls > 0 || partnershipRuns > 0)) {
+    inn.partnerships.push({
+      batters: activePair,
+      runs: partnershipRuns,
+      balls: partnershipBalls,
+      brokenByWicket: null,
+    });
   }
 
   inn.overs = formatOvers(inn.legalBalls);

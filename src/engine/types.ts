@@ -67,6 +67,60 @@ export interface OverSummary {
   outcomes: string[];
 }
 
+export interface FallOfWicket {
+  wicketNumber: number;
+  runs: number;
+  over: string;
+  batter: string;
+  bowler: string;
+}
+
+export interface PartnershipSummary {
+  batters: [string, string];
+  runs: number;
+  balls: number;
+  brokenByWicket: number | null;
+}
+
+export interface ShotZoneSector {
+  label: string;
+  runs: number;
+  balls: number;
+}
+
+export interface ShotZoneBreakdown {
+  dots: number;
+  singlesAndDoubles: number;
+  boundaries4: number;
+  maximums6: number;
+  extras: number;
+  sectors: ShotZoneSector[];
+}
+
+export interface KeyMoment {
+  seq: number;
+  innings: 1 | 2;
+  over: number;
+  deliveryInOver: number;
+  kind: 'wicket' | 'six' | 'big_over' | 'milestone' | 'result';
+  title: string;
+  detail: string;
+}
+
+export interface MatchSituationInsights {
+  currentInnings: 1 | 2;
+  runRate: number;
+  requiredRunRate: number | null;
+  projectedScore: number | null;
+  last3OversRuns: number;
+  last3OversWickets: number;
+  teamAWinPct: number;
+  teamBWinPct: number;
+  formulaVersion: string;
+  formulaDescription: string;
+  keyMoments: KeyMoment[];
+}
+
 export interface InningsScoreboard {
   innings: 1 | 2;
   battingTeam: string;
@@ -86,6 +140,9 @@ export interface InningsScoreboard {
   batters: Record<string, BatterStats>;
   bowlers: Record<string, BowlerStats>;
   oversList: OverSummary[];
+  fallOfWickets: FallOfWicket[];
+  partnerships: PartnershipSummary[];
+  shotZones: ShotZoneBreakdown;
   isComplete: boolean;
 }
 
