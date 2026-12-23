@@ -82,5 +82,28 @@ describe('moderation — Hindi/Telugu/English Latin blocklist, prompt injection,
     };
     expect((await moderateChatMessage('Nice bowling!', downLlm)).blocked).toBe(false);
     expect((await moderateChatMessage('chutiya bowling', downLlm)).blocked).toBe(true);
+
+    // Timeout fallback: slow 4s LLM completes within <= 1.8s fallback, while abuse rejects instantly
+    clearModerationCache();
+    const slowLlm: LlmClient = {
+      isConfigured: () => true,
+      complete: async () => {
+        await new Promise((r) => setTimeout(r, 4000));
+        return { provider: 'groq', text: '{"blocked": false}' };
+      },
+    };
+    const abuseStart = Date.now();
+    const abuseRes = await moderateChatMessage('madarchod delivery', slowLlm, { timeoutMs: 1200 });
+    expect(abuseRes.blocked).toBe(true);
+    expect(abuseRes.source).toBe('blocklist');
+    expect(Date.now() - abuseStart).toBeLessThan(200);
+
+    const benignStart = Date.now();
+    const benignRes = await moderateChatMessage('Classic boundary off the back foot', slowLlm, {
+      timeoutMs: 300,
+    });
+    expect(benignRes.blocked).toBe(false);
+    expect(benignRes.source).toBe('fallback');
+    expect(Date.now() - benignStart).toBeLessThan(1000);
   });
 });

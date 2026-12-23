@@ -146,6 +146,45 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
     expect(hist.body.messages).toHaveLength(5);
   });
 
+  it('enforces 6th sequential message -> 429 even with slow 4s simulated moderation, and blocks 422 quickly', async () => {
+    chatRateLimiter.reset();
+    clearModerationCache();
+
+    const slowModLlm: LlmClient = {
+      isConfigured: () => true,
+      complete: async () => {
+        await new Promise((r) => setTimeout(r, 4000));
+        return { provider: 'groq', text: '{"blocked": false}' };
+      },
+    };
+    const slowApp = createApp({ simulator, wsHub: hub, llm: slowModLlm });
+
+    // 1. Abusive message must be blocked by instant blocklist in < 500ms without waiting on slow LLM
+    const tAbuse = Date.now();
+    const abuseRes = await request(slowApp)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Total chutiya decision' });
+    expect(abuseRes.status).toBe(422);
+    expect(Date.now() - tAbuse).toBeLessThan(1000);
+
+    // 2. Arrival limiter already counted that blocked attempt (1/5); 4 more sequential requests
+    // finish cleanly inside 10s despite 4s slow LLM timeout fallback (~1.5s cap each), then 6th returns 429!
+    for (let i = 2; i <= 5; i += 1) {
+      const ok = await request(slowApp)
+        .post('/api/matches/demo/chat')
+        .set('Authorization', `Bearer ${fanToken}`)
+        .send({ text: `Sequential slow-mod shot #${i}` });
+      expect(ok.status).toBe(201);
+    }
+
+    const sixth = await request(slowApp)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: '6th sequential message within 10s' });
+    expect(sixth.status).toBe(429);
+  }, 25_000);
+
   it('answers /ask grounded from DB scoreboard and caches 25-ball commentary batches across loops', async () => {
     const stepped = await simulator.stepMatch('demo', 3, 'step');
 
