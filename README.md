@@ -41,8 +41,8 @@ Ask the Match restricts Gemini/Groq to typed server queries with numeric groundi
 Seeded idempotently via `npm run db:seed`, `npm run demo`, or first server boot using credentials from `.env` / Render environment variables (passwords are never stored in code or docs):
 | Role | Default Email (`SEED_*_EMAIL`) | Password Env Var |
 | :--- | :--- | :--- |
-| `admin` | `admin@krikbuzz.live` | `SEED_ADMIN_PASSWORD` |
-| `fan` | `fan@krikbuzz.live` | `SEED_FAN_PASSWORD` |
+| `admin` | `admin@krikbuzz.live` | `admin@123` |
+| `fan` | `fan@krikbuzz.live` | `fan@1234` |
 
 ## Feature Status (Honest)
 - **M1 Auth & Roles (`VERIFIED`):** Bcrypt passwords (`$2b$10$`), JWT bearer auth, signup enforces `fan` (verified live ignoring `role: "admin"`), `requireRole('admin')` guards `/api/matches/:id/simulate` and `/api/metrics` (live RBAC `401`/`403` verified), login rate-limited (`429`), expired/tampered JWTs return `401`.
