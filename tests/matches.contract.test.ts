@@ -6,7 +6,11 @@ import { config } from '../src/config.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { closePool, getPool } from '../src/db/pool.js';
 import { seedDatabase } from '../src/db/seed.js';
-import { MatchSimulator, pruneDemoBallsOlderThan } from '../src/engine/simulator.js';
+import {
+  MatchSimulator,
+  pruneDemoBallsOlderThan,
+  resolveNextDeliveryIndex,
+} from '../src/engine/simulator.js';
 import { loginRateLimiter } from '../src/middleware/rateLimit.js';
 
 describe('Phase 2 Postgres contract tests (matches, balls, simulate, advisory lock, 6h pruning)', () => {
@@ -138,7 +142,7 @@ describe('Phase 2 Postgres contract tests (matches, balls, simulate, advisory lo
       const deleted = await pruneDemoBallsOlderThan(6, 'demo');
       expect(deleted).toBe(1);
 
-      // Step again; seq continues at 3 without colliding, and handoff to simB works when simA stops
+      // Step again; seq continues at 3 WITHOUT rewinding back to ballKey 1:1:2
       await simA.stop();
       const deadline = Date.now() + 5000;
       while (!simB.leaderActive && Date.now() < deadline) {
@@ -148,9 +152,45 @@ describe('Phase 2 Postgres contract tests (matches, balls, simulate, advisory lo
 
       const resumed = await simB.stepMatch('demo', 1, 'step');
       expect(resumed.balls[0].seq).toBe(3);
+      expect(resumed.balls[0].ballKey).toBe('1:1:3');
+
+      // Backdate completed cycle 1 balls (> 6h) and start cycle 2; preserveCurrentCycle prunes cycle 1 only
+      const cyc2 = await simB.stepMatch('demo', 2, 'next_cycle');
+      expect(cyc2.balls.every((b) => b.cycle === 2)).toBe(true);
+      await pool.query(
+        `UPDATE balls SET created_at = NOW() - INTERVAL '7 hours' WHERE match_id = 'demo'`,
+      );
+      const preservedDeleted = await pruneDemoBallsOlderThan(6, 'demo', {
+        preserveCurrentCycle: true,
+      });
+      // Only cycle 1 balls (seq 2 and 3) should be deleted; cycle 2 remains intact
+      expect(preservedDeleted).toBe(2);
+      const remainingRes = await pool.query<{ seq: number; cycle: number }>(
+        `SELECT seq, cycle FROM balls WHERE match_id = 'demo' ORDER BY seq ASC`,
+      );
+      expect(remainingRes.rows.every((r) => Number(r.cycle) === 2)).toBe(true);
+      expect(remainingRes.rows.length).toBe(2);
     } finally {
       await simA.stop();
       await simB.stop();
     }
+  });
+
+  it('resolveNextDeliveryIndex never rewinds after head pruning and flags duplicate ballKey history', () => {
+    const deliveries = [
+      { ballKey: '1:1:1' },
+      { ballKey: '1:1:2' },
+      { ballKey: '1:1:3' },
+      { ballKey: '1:1:4' },
+    ];
+    expect(resolveNextDeliveryIndex(deliveries, [])).toEqual({ nextIndex: 0, corrupted: false });
+    // Even if 1:1:1 was pruned leaving only [1:1:2, 1:1:3], resume at index 3 (1:1:4)
+    expect(
+      resolveNextDeliveryIndex(deliveries, [{ ballKey: '1:1:2' }, { ballKey: '1:1:3' }]),
+    ).toEqual({ nextIndex: 3, corrupted: false });
+    // Duplicate ballKeys flag corrupted cycle so simulator cleanly advances cycle
+    expect(
+      resolveNextDeliveryIndex(deliveries, [{ ballKey: '1:1:2' }, { ballKey: '1:1:2' }]),
+    ).toEqual({ nextIndex: 2, corrupted: true });
   });
 });

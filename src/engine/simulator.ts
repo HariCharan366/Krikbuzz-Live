@@ -85,15 +85,59 @@ export function mapBallRow(row: DbBallRow): BallRecord {
 export async function pruneDemoBallsOlderThan(
   retentionHours: number = DEMO_RETENTION_HOURS,
   matchId: string = DEMO_MATCH_ID,
+  options: { preserveCurrentCycle?: boolean } = {},
 ): Promise<number> {
   const pool = getPool();
-  const res = await pool.query(
-    `DELETE FROM balls
-     WHERE match_id = $1
-       AND created_at < NOW() - ($2::numeric * INTERVAL '1 hour')`,
-    [matchId, retentionHours],
-  );
+  const res = options.preserveCurrentCycle
+    ? await pool.query(
+        `DELETE FROM balls
+         WHERE match_id = $1
+           AND (
+             (created_at < NOW() - ($2::numeric * INTERVAL '1 hour')
+              AND cycle < COALESCE((SELECT current_cycle FROM matches WHERE id = $1), 2147483647))
+             OR created_at < NOW() - INTERVAL '24 hours'
+           )`,
+        [matchId, retentionHours],
+      )
+    : await pool.query(
+        `DELETE FROM balls
+         WHERE match_id = $1
+           AND created_at < NOW() - ($2::numeric * INTERVAL '1 hour')`,
+        [matchId, retentionHours],
+      );
   return res.rowCount ?? 0;
+}
+
+/**
+ * Resolves the next 0-based delivery index in `deliveries` using the last
+ * persisted `ballKey` in the cycle rather than `cycleBalls.length`, preventing
+ * index rewind if earlier balls were pruned. Flags duplicate `ballKey` history.
+ */
+export function resolveNextDeliveryIndex(
+  deliveries: ReadonlyArray<{ ballKey: string }>,
+  cycleBalls: ReadonlyArray<{ ballKey: string }>,
+): { nextIndex: number; corrupted: boolean } {
+  if (cycleBalls.length === 0) {
+    return { nextIndex: 0, corrupted: false };
+  }
+
+  const seenKeys = new Set<string>();
+  for (const ball of cycleBalls) {
+    seenKeys.add(ball.ballKey);
+  }
+  const corrupted = seenKeys.size < cycleBalls.length;
+
+  const lastKey = cycleBalls[cycleBalls.length - 1].ballKey;
+  let lastIdx = -1;
+  for (let i = deliveries.length - 1; i >= 0; i -= 1) {
+    if (deliveries[i].ballKey === lastKey) {
+      lastIdx = i;
+      break;
+    }
+  }
+
+  const nextIndex = lastIdx >= 0 ? lastIdx + 1 : cycleBalls.length;
+  return { nextIndex, corrupted };
 }
 
 export async function loadCurrentCycleScoreboard(matchId: string): Promise<{
@@ -313,7 +357,9 @@ export class MatchSimulator {
       }, this.tickIntervalMs);
 
       this.pruneTimer = setInterval(() => {
-        void pruneDemoBallsOlderThan(DEMO_RETENTION_HOURS, this.matchId).catch((err) => {
+        void pruneDemoBallsOlderThan(DEMO_RETENTION_HOURS, this.matchId, {
+          preserveCurrentCycle: true,
+        }).catch((err) => {
           console.error('[simulator] Prune error:', err);
         });
       }, this.pruneIntervalMs);
@@ -428,17 +474,23 @@ export class MatchSimulator {
           [matchId, cycle],
         );
         let cycleBalls = existingCycleRes.rows.map(mapBallRow);
+        let { nextIndex, corrupted } = resolveNextDeliveryIndex(script.deliveries, cycleBalls);
 
-        if (stepAction === 'next_cycle' || cycleBalls.length >= script.deliveries.length) {
+        if (
+          stepAction === 'next_cycle' ||
+          corrupted ||
+          nextIndex >= script.deliveries.length
+        ) {
           cycle += 1;
           scriptId = pickRandomScriptId(scriptId);
           script = getScriptById(scriptId);
           cycleBalls = [];
+          nextIndex = 0;
         }
 
-        const delivery = script.deliveries[cycleBalls.length];
+        const delivery = script.deliveries[nextIndex];
         if (!delivery) {
-          throw new Error(`Script "${scriptId}" has no delivery at index ${cycleBalls.length}`);
+          throw new Error(`Script "${scriptId}" has no delivery at index ${nextIndex}`);
         }
 
         const insertRes = await client.query<DbBallRow>(

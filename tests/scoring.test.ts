@@ -256,7 +256,10 @@ describe('scoring engine — pure cricket rules', () => {
       expect(sb.matchComplete).toBe(true);
       expect(sb.resultText).toBeTruthy();
 
-      // Verify every script delivery produces legal ball labels 1..6 (or wd/nb) matching total legalBalls
+      // Every delivery within a seeded script must have a strictly unique ballKey
+      const uniqueKeys = new Set(script.deliveries.map((d) => d.ballKey));
+      expect(uniqueKeys.size).toBe(script.deliveries.length);
+
       const labels = computeBallOverLabels(inputs);
       let countedLegal = 0;
       for (const ball of inputs) {
