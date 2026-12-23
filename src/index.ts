@@ -69,12 +69,9 @@ async function main(): Promise<void> {
   });
   server.on('request', app);
 
-  defaultSimulator.onBallPersisted((ball, scoreboard, leaderboardUpdated) => {
-    // 1. Broadcast ball immediately; never block on AI commentary
+  defaultSimulator.onBallPersisted((ball, scoreboard) => {
+    // 1. Broadcast ball immediately; never block on AI commentary or prediction settlement
     wsHub.broadcastBall(ball);
-    if (leaderboardUpdated) {
-      wsHub.broadcastToMatch(ball.matchId, { type: 'leaderboard', matchId: ball.matchId });
-    }
     // 2. Dispatch commentary asynchronously keyed by seq
     void dispatchCommentaryForBall(ball, wsHub, defaultLlmClient).catch((err) => {
       console.warn('[commentary] Async dispatch error:', err);
@@ -95,6 +92,10 @@ async function main(): Promise<void> {
           });
       }
     }
+  });
+
+  defaultSimulator.onLeaderboardUpdated((matchId) => {
+    wsHub.broadcastToMatch(matchId, { type: 'leaderboard', matchId });
   });
 
   await new Promise<void>((resolve) => {

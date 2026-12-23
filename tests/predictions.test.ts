@@ -129,10 +129,25 @@ describe('Phase 4 predictions, transactional over lock, scoring, and leaderboard
     expect(fan2Ov2.status).toBe(201);
 
     // Step 11 balls to finish Over 1 and most/all of Over 2, then finish Over 2 if extras occurred
+    const eventOrder: string[] = [];
+    const unsubBall = simulator.onBallPersisted(() => {
+      eventOrder.push('ball');
+    });
+    const unsubLb = simulator.onLeaderboardUpdated(() => {
+      eventOrder.push('leaderboard');
+    });
+
     let latestScoreboard = (await simulator.stepMatch('demo', 11, 'step')).scoreboard;
     while (latestScoreboard.innings1.oversList.filter((o) => o.isComplete).length < 2) {
       latestScoreboard = (await simulator.stepMatch('demo', 1, 'step')).scoreboard;
     }
+    unsubBall();
+    unsubLb();
+
+    // Persisted ball notifications must precede leaderboard settlement notifications
+    expect(eventOrder[0]).toBe('ball');
+    expect(eventOrder).toContain('leaderboard');
+    expect(eventOrder.indexOf('ball')).toBeLessThan(eventOrder.indexOf('leaderboard'));
 
     // Calling settleCompletedOvers repeatedly must be idempotent (zero double-counting)
     const secondSettle = await settleCompletedOvers('demo', latestScoreboard);

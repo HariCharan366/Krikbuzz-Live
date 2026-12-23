@@ -213,6 +213,7 @@ export class MatchSimulator {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private stepChain: Promise<unknown> = Promise.resolve();
   private listeners: BallPersistedListener[] = [];
+  private leaderboardListeners: Array<(matchId: string) => void | Promise<void>> = [];
 
   constructor(options: SimulatorOptions = {}) {
     this.matchId = options.matchId ?? DEMO_MATCH_ID;
@@ -225,6 +226,13 @@ export class MatchSimulator {
     this.listeners.push(listener);
     return () => {
       this.listeners = this.listeners.filter((l) => l !== listener);
+    };
+  }
+
+  onLeaderboardUpdated(listener: (matchId: string) => void | Promise<void>): () => void {
+    this.leaderboardListeners.push(listener);
+    return () => {
+      this.leaderboardListeners = this.leaderboardListeners.filter((l) => l !== listener);
     };
   }
 
@@ -567,14 +575,25 @@ export class MatchSimulator {
         cycleBallsAfter,
       );
 
-      const leaderboardUpdated = await settleCompletedOvers(matchId, latestScoreboard);
       persistedBalls.push(insertedBall);
 
+      // Broadcast the persisted ball before settling predictions so realtime latency stays < 1s
       for (const listener of this.listeners) {
         try {
-          await listener(insertedBall, latestScoreboard, leaderboardUpdated);
+          await listener(insertedBall, latestScoreboard, false);
         } catch (err) {
           console.error('[simulator] Listener error after persist:', err);
+        }
+      }
+
+      const leaderboardUpdated = await settleCompletedOvers(matchId, latestScoreboard);
+      if (leaderboardUpdated) {
+        for (const lbListener of this.leaderboardListeners) {
+          try {
+            await lbListener(matchId);
+          } catch (err) {
+            console.error('[simulator] Leaderboard listener error:', err);
+          }
         }
       }
     }

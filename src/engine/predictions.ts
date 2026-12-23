@@ -206,63 +206,84 @@ export async function settleCompletedOvers(
 
   if (completedOvers.length === 0) return false;
 
+  const completedMap = new Map(
+    completedOvers.map((over) => [`${over.innings}:${over.over}`, over]),
+  );
+
   const pool = getPool();
+  // Fast single-query pre-check avoids opening a transaction or scanning overs when nothing is unsettled
+  const candidateRes = await pool.query<{ innings: number; over_num: number }>(
+    `SELECT innings, over_num
+     FROM predictions
+     WHERE match_id = $1
+       AND cycle = $2
+       AND settled_at IS NULL`,
+    [matchId, scoreboard.cycle],
+  );
+  const hasSettleable = candidateRes.rows.some((row) =>
+    completedMap.has(`${row.innings}:${row.over_num}`),
+  );
+  if (!hasSettleable) return false;
+
   const client = await pool.connect();
   let settledAny = false;
 
   try {
     await client.query('BEGIN');
 
-    for (const overSummary of completedOvers) {
-      const pendingRes = await client.query<{ id: number; bucket: PredictionBucket }>(
-        `SELECT id, bucket
-         FROM predictions
-         WHERE match_id = $1
-           AND cycle = $2
-           AND innings = $3
-           AND over_num = $4
-           AND settled_at IS NULL
-         FOR UPDATE`,
-        [matchId, scoreboard.cycle, overSummary.innings, overSummary.over],
+    const pendingRes = await client.query<{
+      id: number;
+      user_id: number;
+      innings: number;
+      over_num: number;
+      bucket: PredictionBucket;
+    }>(
+      `SELECT id, user_id, innings, over_num, bucket
+       FROM predictions
+       WHERE match_id = $1
+         AND cycle = $2
+         AND settled_at IS NULL
+       FOR UPDATE`,
+      [matchId, scoreboard.cycle],
+    );
+
+    const userTotals = new Map<number, { points: number; count: number; exact: number }>();
+
+    for (const pred of pendingRes.rows) {
+      const overSummary = completedMap.get(`${pred.innings}:${pred.over_num}`);
+      if (!overSummary) continue;
+
+      const { points } = calculateBucketPoints(pred.bucket, overSummary.runs);
+      const updRes = await client.query<{ user_id: number; points: number }>(
+        `UPDATE predictions
+         SET points = $2, settled_at = NOW()
+         WHERE id = $1 AND settled_at IS NULL
+         RETURNING user_id, points`,
+        [pred.id, points],
       );
+      const row = updRes.rows[0];
+      if (!row) continue;
 
-      if (pendingRes.rows.length === 0) continue;
+      settledAny = true;
+      const userId = Number(row.user_id);
+      const prev = userTotals.get(userId) ?? { points: 0, count: 0, exact: 0 };
+      prev.points += points;
+      prev.count += 1;
+      if (points === 10) prev.exact += 1;
+      userTotals.set(userId, prev);
+    }
 
-      const userTotals = new Map<number, { points: number; count: number; exact: number }>();
-
-      for (const pred of pendingRes.rows) {
-        const { points } = calculateBucketPoints(pred.bucket, overSummary.runs);
-        const updRes = await client.query<{ user_id: number; points: number }>(
-          `UPDATE predictions
-           SET points = $2, settled_at = NOW()
-           WHERE id = $1 AND settled_at IS NULL
-           RETURNING user_id, points`,
-          [pred.id, points],
-        );
-        const row = updRes.rows[0];
-        if (!row) continue;
-
-        settledAny = true;
-        const userId = Number(row.user_id);
-        const prev = userTotals.get(userId) ?? { points: 0, count: 0, exact: 0 };
-        prev.points += points;
-        prev.count += 1;
-        if (points === 10) prev.exact += 1;
-        userTotals.set(userId, prev);
-      }
-
-      for (const [userId, delta] of userTotals) {
-        await client.query(
-          `INSERT INTO leaderboard_scores (match_id, user_id, total_points, predictions_count, exact_hits, updated_at)
-           VALUES ($1, $2, $3, $4, $5, NOW())
-           ON CONFLICT (match_id, user_id) DO UPDATE
-             SET total_points = leaderboard_scores.total_points + EXCLUDED.total_points,
-                 predictions_count = leaderboard_scores.predictions_count + EXCLUDED.predictions_count,
-                 exact_hits = leaderboard_scores.exact_hits + EXCLUDED.exact_hits,
-                 updated_at = NOW()`,
-          [matchId, userId, delta.points, delta.count, delta.exact],
-        );
-      }
+    for (const [userId, delta] of userTotals) {
+      await client.query(
+        `INSERT INTO leaderboard_scores (match_id, user_id, total_points, predictions_count, exact_hits, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (match_id, user_id) DO UPDATE
+           SET total_points = leaderboard_scores.total_points + EXCLUDED.total_points,
+               predictions_count = leaderboard_scores.predictions_count + EXCLUDED.predictions_count,
+               exact_hits = leaderboard_scores.exact_hits + EXCLUDED.exact_hits,
+               updated_at = NOW()`,
+        [matchId, userId, delta.points, delta.count, delta.exact],
+      );
     }
 
     await client.query('COMMIT');
