@@ -125,6 +125,24 @@ describe('Part 2 Reliability (metrics, load shed, DB retry, idempotent migration
         maxMs: 2.4,
       });
       expect(ok.body.llmQueueDepth).toHaveProperty('total');
+      expect(ok.body.llmProviders.gemini).toMatchObject({
+        configured: expect.any(Boolean),
+        model: expect.any(String),
+        calls: expect.any(Number),
+        errors: expect.any(Number),
+      });
+      expect(ok.body.llmProviders.groq).toMatchObject({
+        configured: expect.any(Boolean),
+        model: expect.any(String),
+        calls: expect.any(Number),
+        errors: expect.any(Number),
+      });
+      expect(ok.body.commentaryStats).toMatchObject({
+        cacheHits: expect.any(Number),
+        aiGenerated: expect.any(Number),
+        templateFallback: expect.any(Number),
+        batchParseErrors: expect.any(Number),
+      });
       expect(ok.body.loadShed).toHaveProperty('active', false);
     } finally {
       defaultMetrics.reset();

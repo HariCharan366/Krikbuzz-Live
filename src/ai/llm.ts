@@ -28,22 +28,55 @@ export interface LlmQueueDepthSnapshot {
   groqInCooldown: boolean;
 }
 
+export interface LlmProviderStatsSnapshot {
+  configured: boolean;
+  model: string;
+  calls: number;
+  successes: number;
+  errors: number;
+  timeouts: number;
+  rateLimits: number;
+  lastError: string | null;
+  inCooldown: boolean;
+}
+
+export interface LlmProvidersStatsSnapshot {
+  gemini: LlmProviderStatsSnapshot;
+  groq: LlmProviderStatsSnapshot;
+}
+
 export interface LlmClient {
   isConfigured(role: LlmRole): boolean;
   complete(req: LlmTextRequest): Promise<LlmTextResponse | null>;
   getQueueDepth?: () => LlmQueueDepthSnapshot;
+  getProviderStats?: () => LlmProvidersStatsSnapshot;
+}
+
+function sanitizeProviderError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/(key|token|authorization)=[^\s&]+/gi, '$1=[REDACTED]').slice(0, 180);
 }
 
 class ProviderRunner {
   readonly name: LlmProviderName;
+  private readonly model: string;
+  private readonly configured: boolean;
   private readonly minSpacingMs: number;
   private queue: Promise<unknown> = Promise.resolve();
   private pendingCount = 0;
   private lastCallAt = 0;
   private cooldownUntil = 0;
+  private calls = 0;
+  private successes = 0;
+  private errors = 0;
+  private timeouts = 0;
+  private rateLimits = 0;
+  private lastError: string | null = null;
 
-  constructor(name: LlmProviderName, rpm: number) {
+  constructor(name: LlmProviderName, configured: boolean, model: string, rpm: number) {
     this.name = name;
+    this.configured = configured;
+    this.model = model;
     this.minSpacingMs = Math.max(250, Math.ceil(60_000 / Math.max(1, rpm)));
   }
 
@@ -55,6 +88,20 @@ class ProviderRunner {
     return Date.now() < this.cooldownUntil;
   }
 
+  getStats(): LlmProviderStatsSnapshot {
+    return {
+      configured: this.configured,
+      model: this.model,
+      calls: this.calls,
+      successes: this.successes,
+      errors: this.errors,
+      timeouts: this.timeouts,
+      rateLimits: this.rateLimits,
+      lastError: this.lastError,
+      inCooldown: this.isInCooldown(),
+    };
+  }
+
   private isRateLimitError(err: unknown): boolean {
     if (!err || typeof err !== 'object') return false;
     const status = (err as { status?: number; statusCode?: number }).status ??
@@ -62,6 +109,11 @@ class ProviderRunner {
     if (status === 429) return true;
     const msg = (err as { message?: string }).message ?? '';
     return /429|rate.?limit|resource_exhausted|quota/i.test(msg);
+  }
+
+  private isTimeoutError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /timed out/i.test(msg);
   }
 
   async run(task: () => Promise<string>, timeoutMs: number): Promise<string> {
@@ -79,6 +131,7 @@ class ProviderRunner {
       let lastErr: unknown;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         this.lastCallAt = Date.now();
+        this.calls += 1;
         try {
           const text = await Promise.race([
             task(),
@@ -86,11 +139,19 @@ class ProviderRunner {
               setTimeout(() => reject(new Error(`${this.name} timed out after ${timeoutMs}ms`)), timeoutMs),
             ),
           ]);
+          this.successes += 1;
           return text;
         } catch (err) {
           lastErr = err;
+          this.errors += 1;
+          this.lastError = sanitizeProviderError(err);
           if (this.isRateLimitError(err)) {
+            this.rateLimits += 1;
             this.cooldownUntil = Date.now() + 60_000;
+            throw err;
+          }
+          if (this.isTimeoutError(err)) {
+            this.timeouts += 1;
             throw err;
           }
           if (attempt === 0) {
@@ -133,8 +194,18 @@ export function createLlmClient(): LlmClient {
     ? new Groq({ apiKey: config.ai.groqApiKey })
     : null;
 
-  const geminiRunner = new ProviderRunner('gemini', config.ai.geminiRpm);
-  const groqRunner = new ProviderRunner('groq', config.ai.groqRpm);
+  const geminiRunner = new ProviderRunner(
+    'gemini',
+    Boolean(geminiClient),
+    config.ai.geminiModel,
+    config.ai.geminiRpm,
+  );
+  const groqRunner = new ProviderRunner(
+    'groq',
+    Boolean(groqClient),
+    config.ai.groqModel,
+    config.ai.groqRpm,
+  );
 
   async function callGemini(req: LlmTextRequest, timeoutMs: number): Promise<string> {
     if (!geminiClient) throw new Error('Gemini key not configured');
@@ -192,6 +263,12 @@ export function createLlmClient(): LlmClient {
         groqInCooldown: groqRunner.isInCooldown(),
       };
     },
+    getProviderStats(): LlmProvidersStatsSnapshot {
+      return {
+        gemini: geminiRunner.getStats(),
+        groq: groqRunner.getStats(),
+      };
+    },
     async complete(req: LlmTextRequest): Promise<LlmTextResponse | null> {
       const timeoutMs = req.timeoutMs ?? config.ai.timeoutMs;
       for (const provider of orderedProviders(req.role)) {
@@ -200,7 +277,7 @@ export function createLlmClient(): LlmClient {
             const text = await callGemini(req, timeoutMs);
             if (text) return { provider: 'gemini', text };
           } catch (err) {
-            console.warn('[llm:gemini] Falling back:', err instanceof Error ? err.message : String(err));
+            console.warn('[llm:gemini] Falling back:', sanitizeProviderError(err));
           }
         }
         if (provider === 'groq' && groqClient && !groqRunner.isInCooldown()) {
@@ -208,7 +285,7 @@ export function createLlmClient(): LlmClient {
             const text = await callGroq(req, timeoutMs);
             if (text) return { provider: 'groq', text };
           } catch (err) {
-            console.warn('[llm:groq] Falling back:', err instanceof Error ? err.message : String(err));
+            console.warn('[llm:groq] Falling back:', sanitizeProviderError(err));
           }
         }
       }

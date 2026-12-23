@@ -1,4 +1,4 @@
-import type { LlmQueueDepthSnapshot } from '../ai/llm.js';
+import type { LlmProvidersStatsSnapshot, LlmQueueDepthSnapshot } from '../ai/llm.js';
 
 const MAX_LATENCY_SAMPLES = 200;
 
@@ -10,6 +10,13 @@ export interface BroadcastLatencySnapshot {
   maxMs: number;
 }
 
+export interface CommentaryStatsSnapshot {
+  cacheHits: number;
+  aiGenerated: number;
+  templateFallback: number;
+  batchParseErrors: number;
+}
+
 export interface RuntimeMetricsSnapshot {
   status: 'ok';
   uptimeSeconds: number;
@@ -18,6 +25,8 @@ export interface RuntimeMetricsSnapshot {
   broadcastLatencyMs: BroadcastLatencySnapshot;
   commitToBroadcastMs: BroadcastLatencySnapshot;
   llmQueueDepth: LlmQueueDepthSnapshot;
+  llmProviders: LlmProvidersStatsSnapshot;
+  commentaryStats: CommentaryStatsSnapshot;
   loadShed: {
     active: boolean;
     shedCount: number;
@@ -66,6 +75,10 @@ export class RuntimeMetrics {
   private readonly broadcastLatency = new LatencySeries();
   private readonly commitToBroadcastLatency = new LatencySeries();
   private shedCount = 0;
+  private commentaryCacheHits = 0;
+  private commentaryAiGenerated = 0;
+  private commentaryTemplateFallback = 0;
+  private commentaryBatchParseErrors = 0;
 
   recordBroadcastLatency(ms: number): void {
     this.broadcastLatency.record(ms, 0);
@@ -73,6 +86,22 @@ export class RuntimeMetrics {
 
   recordCommitToBroadcastLatency(ms: number): void {
     this.commitToBroadcastLatency.record(ms, 2);
+  }
+
+  recordCommentaryCacheHit(): void {
+    this.commentaryCacheHits += 1;
+  }
+
+  recordCommentaryAiGenerated(): void {
+    this.commentaryAiGenerated += 1;
+  }
+
+  recordCommentaryTemplateFallback(): void {
+    this.commentaryTemplateFallback += 1;
+  }
+
+  recordCommentaryBatchParseError(): void {
+    this.commentaryBatchParseErrors += 1;
   }
 
   incrementShedCount(): void {
@@ -83,6 +112,10 @@ export class RuntimeMetrics {
     this.broadcastLatency.reset();
     this.commitToBroadcastLatency.reset();
     this.shedCount = 0;
+    this.commentaryCacheHits = 0;
+    this.commentaryAiGenerated = 0;
+    this.commentaryTemplateFallback = 0;
+    this.commentaryBatchParseErrors = 0;
   }
 
   getBroadcastLatency(): BroadcastLatencySnapshot {
@@ -93,9 +126,19 @@ export class RuntimeMetrics {
     return this.commitToBroadcastLatency.snapshot();
   }
 
+  getCommentaryStats(): CommentaryStatsSnapshot {
+    return {
+      cacheHits: this.commentaryCacheHits,
+      aiGenerated: this.commentaryAiGenerated,
+      templateFallback: this.commentaryTemplateFallback,
+      batchParseErrors: this.commentaryBatchParseErrors,
+    };
+  }
+
   getSnapshot(input: {
     wsConnections: number;
     llmQueueDepth: LlmQueueDepthSnapshot;
+    llmProviders: LlmProvidersStatsSnapshot;
     loadShedActive: boolean;
     eventLoopLagMs: number;
   }): RuntimeMetricsSnapshot {
@@ -108,6 +151,8 @@ export class RuntimeMetrics {
       broadcastLatencyMs: this.getBroadcastLatency(),
       commitToBroadcastMs: this.getCommitToBroadcastLatency(),
       llmQueueDepth: input.llmQueueDepth,
+      llmProviders: input.llmProviders,
+      commentaryStats: this.getCommentaryStats(),
       loadShed: {
         active: input.loadShedActive,
         shedCount: this.shedCount,

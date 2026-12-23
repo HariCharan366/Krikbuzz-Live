@@ -6,6 +6,7 @@ import { WebSocket } from 'ws';
 import {
   clearCommentaryMemoryCache,
   dispatchCommentaryForBall,
+  formatTemplateCommentary,
   generateCommentaryBatch,
 } from '../src/ai/commentary.js';
 import type { LlmClient } from '../src/ai/llm.js';
@@ -15,6 +16,7 @@ import { config } from '../src/config.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { closePool, getPool } from '../src/db/pool.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { toBallRecord } from '../src/engine/scoring.js';
 import { getScriptById, scriptDeliveryToBallInput } from '../src/engine/scripts.js';
 import { MatchSimulator } from '../src/engine/simulator.js';
 import { loginRateLimiter } from '../src/middleware/rateLimit.js';
@@ -206,5 +208,61 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
     expect(commentaryFrames.some((f) => f.seq === ball1.seq && f.commentary === resolvedLine)).toBe(
       true,
     );
+
+    // Consecutive dot balls must vary fallback wording while remaining grounded in single-ball fields
+    const dotVariants = new Set<string>();
+    for (let s = 1; s <= 12; s += 1) {
+      const text = formatTemplateCommentary({
+        bowler: 'J. Bumrah',
+        striker: 'R. Gaikwad',
+        runsOffBat: 0,
+        extrasType: 'none',
+        extrasRuns: 0,
+        isWicket: false,
+        wicketKind: null,
+        ballKey: `1:1:${s}`,
+        seq: s,
+      });
+      expect(text).toContain('J. Bumrah');
+      expect(text).toContain('R. Gaikwad');
+      dotVariants.add(text);
+    }
+    expect(dotVariants.size).toBeGreaterThanOrEqual(4);
+
+    // Lookahead at idx >= 15 should prefetch block [25..49] cleanly so ball 25 hits cache
+    clearCommentaryMemoryCache();
+    const pool = getPool();
+    await pool.query('TRUNCATE TABLE ai_commentary_cache');
+    const lookaheadMock: LlmClient = {
+      isConfigured: () => true,
+      complete: vi.fn(async (req) => {
+        const parsedInput = JSON.parse(req.userPrompt) as Array<{ ballKey: string; striker: string; bowler: string }>;
+        return {
+          provider: 'gemini' as const,
+          text: JSON.stringify({
+            lines: parsedInput.map((b) => ({
+              ballKey: b.ballKey,
+              line: `Prefetched AI line for ${b.striker} vs ${b.bowler} (${b.ballKey}).`,
+            })),
+          }),
+        };
+      }),
+    };
+
+    const ballAtIdx15 = toBallRecord({
+      ...scriptDeliveryToBallInput('demo', 1, 16, 'script-01', script.deliveries[15]),
+    });
+    await dispatchCommentaryForBall(ballAtIdx15, hub, lookaheadMock);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const ballAtIdx25 = toBallRecord({
+      ...scriptDeliveryToBallInput('demo', 1, 26, 'script-01', script.deliveries[25]),
+    });
+    const cachedBlock1Line = await dispatchCommentaryForBall(ballAtIdx25, hub, {
+      isConfigured: () => false,
+      complete: async () => null,
+    });
+    expect(cachedBlock1Line).toContain('Prefetched AI line');
+    expect(cachedBlock1Line).toContain(ballAtIdx25.ballKey);
   });
 });

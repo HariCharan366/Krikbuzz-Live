@@ -25,6 +25,30 @@ export function createMetricsRouter(options: MetricsRouterOptions = {}): Router 
       geminiInCooldown: false,
       groqInCooldown: false,
     };
+    const llmProviders = options.llm?.getProviderStats?.() ?? {
+      gemini: {
+        configured: false,
+        model: 'unknown',
+        calls: 0,
+        successes: 0,
+        errors: 0,
+        timeouts: 0,
+        rateLimits: 0,
+        lastError: null,
+        inCooldown: queueDepth.geminiInCooldown,
+      },
+      groq: {
+        configured: false,
+        model: 'unknown',
+        calls: 0,
+        successes: 0,
+        errors: 0,
+        timeouts: 0,
+        rateLimits: 0,
+        lastError: null,
+        inCooldown: queueDepth.groqInCooldown,
+      },
+    };
     const shedStatus = options.loadShedder?.getStatus() ?? {
       active: false,
       eventLoopLagMs: 0,
@@ -33,6 +57,7 @@ export function createMetricsRouter(options: MetricsRouterOptions = {}): Router 
     const snapshot = metrics.getSnapshot({
       wsConnections: options.wsHub?.getClientCount() ?? 0,
       llmQueueDepth: queueDepth,
+      llmProviders,
       loadShedActive: shedStatus.active,
       eventLoopLagMs: shedStatus.eventLoopLagMs,
     });
@@ -51,6 +76,8 @@ export function createMetricsRouter(options: MetricsRouterOptions = {}): Router 
         p95Ms: snapshot.broadcastLatencyMs.p95Ms,
         maxMs: snapshot.broadcastLatencyMs.maxMs,
       },
+      llmProviders: snapshot.llmProviders,
+      commentaryStats: snapshot.commentaryStats,
     });
 
     res.status(200).json(snapshot);
