@@ -1,3 +1,4 @@
+import { formatCount } from '../engine/scoring.js';
 import type {
   BatterStats,
   BowlerStats,
@@ -158,17 +159,17 @@ export function buildTemplateInningsSummary(
         : `${facts.battingTeam} posted ${facts.runs}/${facts.wickets} in ${facts.overs} overs at a run rate of ${facts.runRateText}.`;
 
   const highlight2 = facts.topScorer
-    ? `${facts.topScorer.name} top-scored with ${facts.topScorer.runs} off ${facts.topScorer.balls} balls (${facts.topScorer.fours} fours, ${facts.topScorer.sixes} sixes).`
-    : `${facts.battingTeam} scored ${facts.runs} runs in innings ${facts.innings}.`;
+    ? `${facts.topScorer.name} top-scored with ${facts.topScorer.runs} off ${formatCount(facts.topScorer.balls, 'ball')} (${formatCount(facts.topScorer.fours, 'four')}, ${formatCount(facts.topScorer.sixes, 'six', 'sixes')}).`
+    : `${facts.battingTeam} scored ${formatCount(facts.runs, 'run')} in innings ${facts.innings}.`;
 
   const highlight3 =
     facts.bestBowler && facts.bestOver
-      ? `${facts.bestBowler.name} led the bowling with ${facts.bestBowler.wickets}/${facts.bestBowler.runsConceded} (${facts.bestBowler.overs} overs); over ${facts.bestOver.over} yielded ${facts.bestOver.runs} runs.`
+      ? `${facts.bestBowler.name} led the bowling with ${facts.bestBowler.wickets}/${facts.bestBowler.runsConceded} (${facts.bestBowler.overs} overs); over ${facts.bestOver.over} yielded ${formatCount(facts.bestOver.runs, 'run')}.`
       : facts.bestBowler
         ? `${facts.bestBowler.name} led the bowling with ${facts.bestBowler.wickets}/${facts.bestBowler.runsConceded} in ${facts.bestBowler.overs} overs.`
         : facts.bestOver
-          ? `Over ${facts.bestOver.over} was the highest-scoring over with ${facts.bestOver.runs} runs.`
-          : `${facts.bowlingTeam} conceded ${facts.runs} runs across ${facts.overs} overs.`;
+          ? `Over ${facts.bestOver.over} was the highest-scoring over with ${formatCount(facts.bestOver.runs, 'run')}.`
+          : `${facts.bowlingTeam} conceded ${formatCount(facts.runs, 'run')} across ${facts.overs} overs.`;
 
   return {
     matchId,

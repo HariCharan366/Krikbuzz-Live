@@ -142,6 +142,9 @@ describe('Ask the Match — typed queries, numeric grounding, and fallback', () 
     const topAns = await answerMatchQuestion('Who is the top scorer?', sb, NO_LLM);
     expect(topAns.answer).toContain('R. Sharma');
     expect(topAns.answer).toContain('10 runs');
+    expect(topAns.answer).toContain('1 four, 1 six');
+    expect(topAns.answer).not.toContain('1 fours');
+    expect(topAns.answer).not.toContain('1 sixes');
 
     const bowlerAns = await answerMatchQuestion('Who is the best bowler?', sb, NO_LLM);
     expect(bowlerAns.answer).toContain('D. Chahar');

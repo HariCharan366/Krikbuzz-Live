@@ -37,6 +37,14 @@ export function runsToBucket(runs: number): PredictionBucket {
   return '11+';
 }
 
+export function formatCount(
+  count: number,
+  singular: string,
+  pluralForm: string = `${singular}s`,
+): string {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
 /**
  * Formats a single delivery using 1-based over N and 1-based legal ball M (1..6),
  * or 'wd' / 'nb' for non-legal deliveries so feed/card/moments never show balls > 6.

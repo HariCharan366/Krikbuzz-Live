@@ -2,6 +2,7 @@ import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { defaultLlmClient, type LlmClient } from '../src/ai/llm.js';
 import {
+  buildTemplateInningsSummary,
   clearSummaryCache,
   computeInningsSummaryFacts,
   generateInningsSummary,
@@ -162,6 +163,16 @@ describe('G2 Innings Summary (unit + grounding + contract)', () => {
     expect(summary.source).toBe('template');
     expect(summary.highlights).toHaveLength(3);
     expect(summary.highlights.join(' ')).not.toContain('299');
+
+    // Verify singular formatting ("1 four, 1 six", never "1 fours, 1 sixes")
+    const singularSummary = buildTemplateInningsSummary('demo', 1, {
+      ...facts,
+      topScorer: { name: 'R. Sharma', runs: 11, balls: 1, fours: 1, sixes: 1 },
+    });
+    expect(singularSummary.highlights[1]).toContain('1 ball');
+    expect(singularSummary.highlights[1]).toContain('1 four, 1 six');
+    expect(singularSummary.highlights[1]).not.toContain('1 sixes');
+    expect(singularSummary.highlights[1]).not.toContain('1 fours');
   });
 
   it('serves GET /api/matches/:id/summary after innings 1 completes and returns 404 for unknown match', async () => {

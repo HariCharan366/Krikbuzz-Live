@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { formatCount } from '../engine/scoring.js';
 import type { BatterStats, BowlerStats, InningsScoreboard, MatchScoreboard } from '../engine/types.js';
 import { defaultLlmClient, extractJsonSubstring, type LlmClient } from './llm.js';
 
@@ -128,7 +129,7 @@ export function executeTypedQuery(sb: MatchScoreboard, intent: AskIntent): Typed
         query: 'get_top_scorer',
         answerable: true,
         facts,
-        templateAnswer: `Top scorer in innings ${inn.innings} is ${top.name} with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes, SR ${top.strikeRate}).`,
+        templateAnswer: `Top scorer in innings ${inn.innings} is ${top.name} with ${formatCount(top.runs, 'run')} off ${formatCount(top.balls, 'ball')} (${formatCount(top.fours, 'four')}, ${formatCount(top.sixes, 'six', 'sixes')}, SR ${top.strikeRate}).`,
       };
     }
 
@@ -187,7 +188,7 @@ export function executeTypedQuery(sb: MatchScoreboard, intent: AskIntent): Typed
         query: 'get_batter_stats',
         answerable: true,
         facts,
-        templateAnswer: `${s.name} (innings ${match.innings}): ${s.runs} runs off ${s.balls} balls (${s.fours} fours, ${s.sixes} sixes, SR ${s.strikeRate}, ${facts.status}).`,
+        templateAnswer: `${s.name} (innings ${match.innings}): ${formatCount(s.runs, 'run')} off ${formatCount(s.balls, 'ball')} (${formatCount(s.fours, 'four')}, ${formatCount(s.sixes, 'six', 'sixes')}, SR ${s.strikeRate}, ${facts.status}).`,
       };
     }
 
@@ -214,7 +215,7 @@ export function executeTypedQuery(sb: MatchScoreboard, intent: AskIntent): Typed
         query: 'get_over_summary',
         answerable: true,
         facts,
-        templateAnswer: `Innings ${inn.innings}, Over ${ov.over}: ${ov.runs} runs, ${ov.wickets} wicket(s) (${ov.outcomes.join(', ')}).`,
+        templateAnswer: `Innings ${inn.innings}, Over ${ov.over}: ${formatCount(ov.runs, 'run')}, ${formatCount(ov.wickets, 'wicket')} (${ov.outcomes.join(', ')}).`,
       };
     }
 
@@ -240,7 +241,7 @@ export function executeTypedQuery(sb: MatchScoreboard, intent: AskIntent): Typed
         query: 'get_run_rate',
         answerable: true,
         facts,
-        templateAnswer: `${inn.battingTeam} current run rate in innings ${inn.innings} is ${inn.runRate} (${inn.runs} runs in ${inn.overs} overs).`,
+        templateAnswer: `${inn.battingTeam} current run rate in innings ${inn.innings} is ${inn.runRate} (${formatCount(inn.runs, 'run')} in ${inn.overs} overs).`,
       };
     }
 
@@ -273,7 +274,7 @@ export function executeTypedQuery(sb: MatchScoreboard, intent: AskIntent): Typed
         query: 'get_required_rate',
         answerable: true,
         facts,
-        templateAnswer: `${inn2.battingTeam} need ${inn2.runsNeeded} runs off ${inn2.ballsRemaining} balls to reach target ${sb.target} (required run rate ${inn2.requiredRunRate}).`,
+        templateAnswer: `${inn2.battingTeam} need ${formatCount(inn2.runsNeeded ?? 0, 'run')} off ${formatCount(inn2.ballsRemaining ?? 0, 'ball')} to reach target ${sb.target} (required run rate ${inn2.requiredRunRate}).`,
       };
     }
 
