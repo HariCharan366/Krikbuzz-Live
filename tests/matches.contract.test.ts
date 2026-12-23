@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { runMigrations } from '../src/db/migrate.js';
@@ -192,5 +192,48 @@ describe('Phase 2 Postgres contract tests (matches, balls, simulate, advisory lo
     expect(
       resolveNextDeliveryIndex(deliveries, [{ ballKey: '1:1:2' }, { ballKey: '1:1:2' }]),
     ).toEqual({ nextIndex: 2, corrupted: true });
+  });
+
+  it('uses a single Postgres CTE round trip per steady-state ball and recovers cleanly if DB resets', async () => {
+    const sim = new MatchSimulator({
+      matchId: 'demo',
+      tickIntervalMs: 60_000,
+      lockRetryMs: 100,
+      pruneIntervalMs: 600_000,
+    });
+    const pool = getPool();
+
+    try {
+      await sim.start();
+      // Step 1 ensures leader cache is warmed
+      const first = await sim.stepMatch('demo', 1, 'step');
+      expect(first.balls[0].seq).toBe(1);
+
+      // Spy on steady-state hot path (assert strictly 1 CTE query executes before broadcast)
+      const querySpy = vi.spyOn(pool, 'query');
+      let queriesAtBroadcast = -1;
+      const unsub = sim.onBallPersisted(() => {
+        queriesAtBroadcast = querySpy.mock.calls.length;
+      });
+
+      const second = await sim.stepMatch('demo', 1, 'step');
+      unsub();
+      expect(second.balls[0].seq).toBe(2);
+      expect(queriesAtBroadcast).toBe(1);
+      expect(String(querySpy.mock.calls[0]?.[0])).toContain('WITH updated_match AS');
+
+      querySpy.mockRestore();
+
+      // Simulate external DB TRUNCATE + reseed without restarting simulator -> auto-recovers
+      await pool.query(
+        'TRUNCATE TABLE predictions, leaderboard_scores, chat_messages, balls, matches, users RESTART IDENTITY CASCADE',
+      );
+      await seedDatabase();
+      const recovered = await sim.stepMatch('demo', 1, 'step');
+      expect(recovered.balls[0].seq).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      await sim.stop();
+    }
   });
 });

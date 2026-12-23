@@ -30,9 +30,9 @@ flowchart LR
 
   HTTP --> Pool
   HTTP --> Metrics
-  Sim -->|Persist-first BEGIN..COMMIT| Pool
+  Sim -->|1-RT atomic CTE| Pool
   Sim -.->|Session Lock Only| AdvLock
-  Sim -->|After COMMIT| WS
+  Sim -->|Persist-before-broadcast| WS
   Sim -->|Non-blocking async| AI
   WS --> Pool
   WS --> Metrics
@@ -68,7 +68,13 @@ If a client opens `/ws` and the server queries Postgres *before* subscribing it 
 3. Server queries Postgres: `?since=<seq>` replays `WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`; omitting `since` replays **current cycle only** so initial page loads stay fast after hours of simulation.
 4. Once replayed rows finish and `maxReplayedSeq` is recorded, Node drains `entry.buffer` synchronously on its single thread, skipping any frame with `seq <= maxReplayedSeq`, then flips `entry.buffering = false`.
 5. **Slow consumers & dead sockets:** `safeSend()` checks `ws.bufferedAmount > 128 KB` and terminates stalled sockets; a 25 s `ping`/`pong` sweep terminates half-open connections.
-6. **Client (`web/src/lib/wsClient.ts`):** Never sends `?since=0`, reconnects with exponential backoff (`500 ms * 2^attempt`, cap `15 s`) + jitter (`0–400 ms`), passes `?since=<lastSeq>` when `lastSeq > 0`, and feeds the Catch-Up banner (`web/src/pages/MatchCentrePage.tsx`).
+6. **Client (`web/src/lib/wsClient.ts`):** Never sends `?since=0`, reconnects with exponential backoff (`500 ms * 2^attempt`, cap `15 s`) + jitter (`0–400 ms`), triggers immediate reconnect on browser `'online'` events, passes `?since=<lastSeq>` when `lastSeq > 0`, and feeds the Catch-Up banner (`web/src/lib/catchUp.ts` & `web/src/pages/MatchCentrePage.tsx`).
+
+### Timestamp Semantics (`balls` + WebSocket Frames + `/api/metrics`)
+- **`createdAt` (`balls.created_at`):** Stamped inside the Postgres single-statement `CTE` via `clock_timestamp()` at exact row insert/commit time (not `BEGIN`/`NOW()`), never backdated or offset on Node. Used both for persistence ordering / 6-hour retention pruning and `persistToReceiveMs` end-to-end SLA checks.
+- **`sentAt` (WebSocket `'ball'` frame):** Server emit timestamp (`new Date().toISOString()`) stamped in `src/ws/hub.ts` right when a ball frame is dispatched to WebSocket clients (`deliverBallLocally` for live broadcasts, `replayAndFlush` for `?since=` catch-ups).
+- **`serverTime` (WebSocket `'connected'` frame):** Server wall-clock timestamp at WS connection establishment; used by `scripts/loadtest.ts` via round-trip halving to estimate client-vs-server clock offset (`estimatedOffsetMs`) and report unclamped negative counts accurately.
+- **`commitToBroadcastMs` (`/api/metrics`):** Server-side `performance.now()` delta from Postgres CTE commit return to completion of synchronous WebSocket dispatch (`deliverBallLocally`), isolated from cross-continent network transit and clock skew.
 
 ---
 
@@ -76,8 +82,8 @@ If a client opens `/ws` and the server queries Postgres *before* subscribing it 
 
 - PostgreSQL session advisory locks (`pg_try_advisory_lock`) require a persistent session, which Supavisor Transaction Mode (`:6543`) breaks and shared `pg.Pool` queries cannot guarantee across pool checkouts.
 - `MatchSimulator` opens **one dedicated `pg.Client`** on Supavisor Session Mode (`:5432`) and hashes `(nodeEnv, schema)` + `matchId` into `(namespaceKey, resourceKey)` (`src/db/advisoryLock.ts`) so test schemas (`krikbuzz_test`) never contend with `krikbuzz_dev` or production `public`.
-- If that lock socket emits `error` or `end` (verified via `pg_terminate_backend(pid)` drill), ticking stops immediately and retries every 3 s without crashing or duplicating `seq`.
-- Scheduled 2.5 s ticks and admin `/simulate` calls serialize through `stepChain` inside `BEGIN ... SELECT ... FOR UPDATE ... COMMIT`.
+- If that lock socket emits `error` or `end` (verified via `pg_terminate_backend(pid)` drill), ticking stops immediately, leader state clears, and retry loop runs every 3 s without crashing or duplicating `seq`.
+- **Single-round-trip hot path:** After warming `LeaderMatchState` (scoreboard, cycle deliveries, next delivery `preparedNext`) once on lock acquisition, each scheduled tick/step executes **one autocommit Postgres CTE** (`WITH updated_match AS (UPDATE matches ... WHERE id = $1 AND last_seq = ... AND current_cycle = ...) INSERT INTO balls ... created_at = clock_timestamp()`). Persist-before-broadcast holds (CTE commits atomically in Postgres before `wsHub.broadcastBall`), while prediction settlement (`settleCompletedOvers`), AI commentary (`dispatchCommentaryForBall`), and 6-hour pruning run completely off the critical path.
 
 ---
 

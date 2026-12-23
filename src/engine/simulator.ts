@@ -10,7 +10,7 @@ import { createDedicatedClient, getDatabaseTarget, getPool } from '../db/pool.js
 import { AppError } from '../middleware/error.js';
 import { settleCompletedOvers } from './predictions.js';
 import { deriveMatchScoreboard, toBallRecord } from './scoring.js';
-import { getScriptById, pickRandomScriptId } from './scripts.js';
+import { getScriptById, pickRandomScriptId, type ScriptDelivery } from './scripts.js';
 import { defaultMetrics } from '../lib/metrics.js';
 import type { BallRecord, MatchScoreboard } from './types.js';
 
@@ -57,6 +57,119 @@ export interface DbMatchRow {
   current_cycle: number;
   current_script_id: string;
   last_seq: number;
+}
+
+interface DbCteStepRow extends DbBallRow {
+  match_title: string;
+  match_team_a: string;
+  match_team_b: string;
+  match_status: 'live' | 'completed';
+  match_current_cycle: number;
+  match_current_script_id: string;
+  match_last_seq: number;
+}
+
+interface PreparedStepPlan {
+  nextSeq: number;
+  cycle: number;
+  scriptId: string;
+  delivery: ScriptDelivery;
+  isNewCycle: boolean;
+}
+
+interface LeaderMatchState {
+  match: DbMatchRow;
+  expectedDbLastSeq: number;
+  expectedDbCycle: number;
+  lastSeq: number;
+  cycle: number;
+  scriptId: string;
+  cycleBalls: BallRecord[];
+  scoreboard: MatchScoreboard;
+  preparedNext: PreparedStepPlan;
+}
+
+const SINGLE_ROUND_TRIP_STEP_SQL = `
+WITH updated_match AS (
+  UPDATE matches
+  SET last_seq = $2::int,
+      current_cycle = $3::int,
+      current_script_id = $4::text,
+      status = 'live'
+  WHERE id = $1::text
+    AND last_seq = $18::int
+    AND current_cycle = $19::int
+  RETURNING id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq
+),
+inserted_ball AS (
+  INSERT INTO balls (
+    match_id, seq, cycle, innings, over_num, delivery_in_over,
+    runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
+    dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
+    created_at
+  )
+  SELECT
+    um.id, $2::int, $3::int, $5::smallint, $6::smallint, $7::smallint,
+    $8::smallint, $9::text, $10::smallint, $11::boolean, $12::text,
+    $13::text, $14::text, $15::text, $16::text, $4::text, $17::text,
+    clock_timestamp()
+  FROM updated_match um
+  RETURNING seq, match_id, cycle, innings, over_num, delivery_in_over,
+            runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
+            dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
+            commentary, created_at
+)
+SELECT
+  ib.seq, ib.match_id, ib.cycle, ib.innings, ib.over_num, ib.delivery_in_over,
+  ib.runs_off_bat, ib.extras_type, ib.extras_runs, ib.is_wicket, ib.wicket_kind,
+  ib.dismissed_batter, ib.striker, ib.non_striker, ib.bowler, ib.script_id, ib.ball_key,
+  ib.commentary, ib.created_at,
+  um.title AS match_title,
+  um.team_a AS match_team_a,
+  um.team_b AS match_team_b,
+  um.status AS match_status,
+  um.current_cycle AS match_current_cycle,
+  um.current_script_id AS match_current_script_id,
+  um.last_seq AS match_last_seq
+FROM inserted_ball ib
+JOIN updated_match um ON um.id = ib.match_id
+`;
+
+function computePreparedPlan(
+  state: { lastSeq: number; cycle: number; scriptId: string; cycleBalls: BallRecord[] },
+  action: 'step' | 'next_cycle' = 'step',
+): PreparedStepPlan {
+  const script = getScriptById(state.scriptId);
+  const { nextIndex, corrupted } = resolveNextDeliveryIndex(script.deliveries, state.cycleBalls);
+
+  if (action === 'next_cycle' || corrupted || nextIndex >= script.deliveries.length) {
+    const nextCycle = state.cycle + 1;
+    const nextScriptId = pickRandomScriptId(state.scriptId);
+    const nextScript = getScriptById(nextScriptId);
+    const firstDelivery = nextScript.deliveries[0];
+    if (!firstDelivery) {
+      throw new Error(`Script "${nextScriptId}" has no deliveries`);
+    }
+    return {
+      nextSeq: state.lastSeq + 1,
+      cycle: nextCycle,
+      scriptId: nextScriptId,
+      delivery: firstDelivery,
+      isNewCycle: true,
+    };
+  }
+
+  const delivery = script.deliveries[nextIndex];
+  if (!delivery) {
+    throw new Error(`Script "${state.scriptId}" has no delivery at index ${nextIndex}`);
+  }
+  return {
+    nextSeq: state.lastSeq + 1,
+    cycle: state.cycle,
+    scriptId: state.scriptId,
+    delivery,
+    isNewCycle: false,
+  };
 }
 
 export function mapBallRow(row: DbBallRow): BallRecord {
@@ -213,6 +326,8 @@ export class MatchSimulator {
   private pruneTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private stepChain: Promise<unknown> = Promise.resolve();
+  private settlementChain: Promise<unknown> = Promise.resolve();
+  private leaderStates = new Map<string, LeaderMatchState>();
   private listeners: BallPersistedListener[] = [];
   private leaderboardListeners: Array<(matchId: string) => void | Promise<void>> = [];
 
@@ -263,14 +378,16 @@ export class MatchSimulator {
     this.started = false;
     this.clearTimers();
 
-    // Wait for any in-flight serialized step to finish before releasing lock
+    // Wait for any in-flight serialized step and off-path settlement before releasing lock
     await this.stepChain.catch(() => {});
+    await this.settlementChain.catch(() => {});
 
     const client = this.lockClient;
     const keys = this.lockKeys;
     this.isLeader = false;
     this.lockClient = null;
     this.lockKeys = null;
+    this.leaderStates.clear();
 
     if (client) {
       client.removeAllListeners('error');
@@ -310,6 +427,7 @@ export class MatchSimulator {
     console.warn(`[simulator] Advisory lock connection lost (${reason}); stopping simulator and retrying`);
     this.clearTimers();
     this.isLeader = false;
+    this.leaderStates.clear();
     const oldClient = this.lockClient;
     this.lockClient = null;
     this.lockKeys = null;
@@ -356,10 +474,18 @@ export class MatchSimulator {
         `[simulator] Acquired dedicated advisory lock (${keys.namespaceKey}, ${keys.resourceKey}) for match "${this.matchId}"`,
       );
 
+      // Warm leader state before the first tick so hot-path ticks run in 1 DB round trip
+      void this.enqueue(async () => {
+        if (!this.isLeader || this.stopping) return;
+        await this.warmLeaderState(this.matchId);
+      }).catch((err) => {
+        console.warn('[simulator] Initial state warmup deferred:', err);
+      });
+
       this.tickTimer = setInterval(() => {
         void this.enqueue(async () => {
           if (!this.isLeader || this.stopping) return;
-          await this.advanceBallsOnLeader(this.matchId, 1, 'step');
+          await this.advanceBallsOnLeader(this.matchId, 1, 'step', { awaitSettlement: false });
         }).catch((err) => {
           console.error('[simulator] Tick error:', err);
         });
@@ -428,143 +554,198 @@ export class MatchSimulator {
     });
   }
 
+  /**
+   * Loads match row, max seq, and current cycle deliveries once (cold start / failover /
+   * stale-cache recovery), computes initial scoreboard, and precomputes the next ball.
+   */
+  private async warmLeaderState(matchId: string): Promise<LeaderMatchState> {
+    const pool = getPool();
+    const matchRes = await pool.query<DbMatchRow>(
+      `SELECT id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq
+       FROM matches
+       WHERE id = $1`,
+      [matchId],
+    );
+    const match = matchRes.rows[0];
+    if (!match) {
+      throw new AppError(404, `Match "${matchId}" not found`);
+    }
+
+    const cycle = Number(match.current_cycle);
+    const dbLastSeq = Number(match.last_seq);
+
+    const [maxRes, existingCycleRes] = await Promise.all([
+      pool.query<{ max_seq: number }>(
+        `SELECT COALESCE(MAX(seq), 0)::int AS max_seq
+         FROM balls
+         WHERE match_id = $1`,
+        [matchId],
+      ),
+      pool.query<DbBallRow>(
+        `SELECT seq, match_id, cycle, innings, over_num, delivery_in_over,
+                runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
+                dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
+                commentary, created_at
+         FROM balls
+         WHERE match_id = $1 AND cycle = $2
+         ORDER BY seq ASC`,
+        [matchId, cycle],
+      ),
+    ]);
+
+    const maxBallSeq = Number(maxRes.rows[0]?.max_seq ?? 0);
+    const lastSeq = Math.max(dbLastSeq, maxBallSeq);
+    const cycleBalls = existingCycleRes.rows.map(mapBallRow);
+    const scoreboard = deriveMatchScoreboard(
+      {
+        matchId: match.id,
+        title: match.title,
+        teamA: match.team_a,
+        teamB: match.team_b,
+        cycle,
+        scriptId: match.current_script_id,
+      },
+      cycleBalls,
+    );
+
+    const state: LeaderMatchState = {
+      match,
+      expectedDbLastSeq: dbLastSeq,
+      expectedDbCycle: cycle,
+      lastSeq,
+      cycle,
+      scriptId: match.current_script_id,
+      cycleBalls,
+      scoreboard,
+      preparedNext: computePreparedPlan({
+        lastSeq,
+        cycle,
+        scriptId: match.current_script_id,
+        cycleBalls,
+      }),
+    };
+
+    this.leaderStates.set(matchId, state);
+    return state;
+  }
+
+  private async executeSingleRoundTripStep(
+    matchId: string,
+    expectedDbLastSeq: number,
+    expectedDbCycle: number,
+    plan: PreparedStepPlan,
+  ): Promise<DbCteStepRow | null> {
+    const pool = getPool();
+    const { delivery } = plan;
+    const res = await pool.query<DbCteStepRow>(SINGLE_ROUND_TRIP_STEP_SQL, [
+      matchId,
+      plan.nextSeq,
+      plan.cycle,
+      plan.scriptId,
+      delivery.innings,
+      delivery.over,
+      delivery.deliveryInOver,
+      delivery.runsOffBat,
+      delivery.extrasType,
+      delivery.extrasRuns,
+      delivery.isWicket,
+      delivery.wicketKind,
+      delivery.dismissedBatter,
+      delivery.striker,
+      delivery.nonStriker,
+      delivery.bowler,
+      delivery.ballKey,
+      expectedDbLastSeq,
+      expectedDbCycle,
+    ]);
+    return res.rows[0] ?? null;
+  }
+
+  private enqueueSettlement(matchId: string, scoreboard: MatchScoreboard): Promise<void> {
+    const run = async () => {
+      try {
+        const leaderboardUpdated = await settleCompletedOvers(matchId, scoreboard);
+        if (leaderboardUpdated) {
+          for (const lbListener of this.leaderboardListeners) {
+            try {
+              await lbListener(matchId);
+            } catch (err) {
+              console.error('[simulator] Leaderboard listener error:', err);
+            }
+          }
+        }
+      } catch (err) {
+        console.error('[simulator] Settlement error:', err);
+      }
+    };
+    const next = this.settlementChain.then(run, run);
+    this.settlementChain = next.catch(() => {});
+    return next;
+  }
+
   private async advanceBallsOnLeader(
     matchId: string,
     count: number,
     action: 'step' | 'next_cycle',
+    options: { awaitSettlement?: boolean } = {},
   ): Promise<{ balls: BallRecord[]; scoreboard: MatchScoreboard }> {
-    const pool = getPool();
+    const awaitSettlement = options.awaitSettlement ?? true;
     const persistedBalls: BallRecord[] = [];
     let latestScoreboard: MatchScoreboard | null = null;
+    let lastSettlePromise: Promise<void> | null = null;
 
     for (let stepIdx = 0; stepIdx < count; stepIdx += 1) {
       const stepAction = stepIdx === 0 ? action : 'step';
-      const client = await pool.connect();
-      let insertedBall: BallRecord;
-      let cycleBallsAfter: BallRecord[];
-      let matchMeta: DbMatchRow;
-      let commitDonePerf = 0;
-
-      try {
-        await client.query('BEGIN');
-
-        const matchRes = await client.query<DbMatchRow>(
-          `SELECT id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq
-           FROM matches
-           WHERE id = $1
-           FOR UPDATE`,
-          [matchId],
-        );
-        const match = matchRes.rows[0];
-        if (!match) {
-          throw new AppError(404, `Match "${matchId}" not found`);
-        }
-
-        const maxRes = await client.query<{ max_seq: number }>(
-          `SELECT COALESCE(MAX(seq), 0)::int AS max_seq
-           FROM balls
-           WHERE match_id = $1`,
-          [matchId],
-        );
-        const maxBallSeq = Number(maxRes.rows[0]?.max_seq ?? 0);
-        const nextSeq = Math.max(Number(match.last_seq), maxBallSeq) + 1;
-
-        let cycle = Number(match.current_cycle);
-        let scriptId = match.current_script_id;
-        let script = getScriptById(scriptId);
-
-        const existingCycleRes = await client.query<DbBallRow>(
-          `SELECT seq, match_id, cycle, innings, over_num, delivery_in_over,
-                  runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
-                  dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
-                  commentary, created_at
-           FROM balls
-           WHERE match_id = $1 AND cycle = $2
-           ORDER BY seq ASC`,
-          [matchId, cycle],
-        );
-        let cycleBalls = existingCycleRes.rows.map(mapBallRow);
-        let { nextIndex, corrupted } = resolveNextDeliveryIndex(script.deliveries, cycleBalls);
-
-        if (
-          stepAction === 'next_cycle' ||
-          corrupted ||
-          nextIndex >= script.deliveries.length
-        ) {
-          cycle += 1;
-          scriptId = pickRandomScriptId(scriptId);
-          script = getScriptById(scriptId);
-          cycleBalls = [];
-          nextIndex = 0;
-        }
-
-        const delivery = script.deliveries[nextIndex];
-        if (!delivery) {
-          throw new Error(`Script "${scriptId}" has no delivery at index ${nextIndex}`);
-        }
-
-        const insertRes = await client.query<DbBallRow>(
-          `INSERT INTO balls (
-             match_id, seq, cycle, innings, over_num, delivery_in_over,
-             runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
-             dismissed_batter, striker, non_striker, bowler, script_id, ball_key
-           ) VALUES (
-             $1, $2, $3, $4, $5, $6,
-             $7, $8, $9, $10, $11,
-             $12, $13, $14, $15, $16, $17
-           )
-           RETURNING seq, match_id, cycle, innings, over_num, delivery_in_over,
-                     runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
-                     dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
-                     commentary, created_at`,
-          [
-            matchId,
-            nextSeq,
-            cycle,
-            delivery.innings,
-            delivery.over,
-            delivery.deliveryInOver,
-            delivery.runsOffBat,
-            delivery.extrasType,
-            delivery.extrasRuns,
-            delivery.isWicket,
-            delivery.wicketKind,
-            delivery.dismissedBatter,
-            delivery.striker,
-            delivery.nonStriker,
-            delivery.bowler,
-            scriptId,
-            delivery.ballKey,
-          ],
-        );
-
-        await client.query(
-          `UPDATE matches
-           SET last_seq = $2,
-               current_cycle = $3,
-               current_script_id = $4,
-               status = 'live'
-           WHERE id = $1`,
-          [matchId, nextSeq, cycle, scriptId],
-        );
-
-        await client.query('COMMIT');
-        commitDonePerf = performance.now();
-
-        insertedBall = mapBallRow(insertRes.rows[0]);
-        cycleBallsAfter = [...cycleBalls, insertedBall];
-        matchMeta = {
-          ...match,
-          current_cycle: cycle,
-          current_script_id: scriptId,
-          last_seq: nextSeq,
-        };
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {});
-        throw err;
-      } finally {
-        client.release();
+      let state = this.leaderStates.get(matchId);
+      if (!state) {
+        state = await this.warmLeaderState(matchId);
       }
+
+      let plan =
+        stepAction === 'next_cycle'
+          ? computePreparedPlan(state, 'next_cycle')
+          : state.preparedNext;
+
+      let cteRow = await this.executeSingleRoundTripStep(
+        matchId,
+        state.expectedDbLastSeq,
+        state.expectedDbCycle,
+        plan,
+      );
+      let commitDonePerf = performance.now();
+
+      // Recover cleanly once if DB row changed externally (e.g. test TRUNCATE / manual edit)
+      if (!cteRow) {
+        this.leaderStates.delete(matchId);
+        state = await this.warmLeaderState(matchId);
+        plan =
+          stepAction === 'next_cycle'
+            ? computePreparedPlan(state, 'next_cycle')
+            : state.preparedNext;
+        cteRow = await this.executeSingleRoundTripStep(
+          matchId,
+          state.expectedDbLastSeq,
+          state.expectedDbCycle,
+          plan,
+        );
+        commitDonePerf = performance.now();
+        if (!cteRow) {
+          throw new Error(`Failed to advance match "${matchId}" atomically`);
+        }
+      }
+
+      const insertedBall = mapBallRow(cteRow);
+      const cycleBallsAfter = plan.isNewCycle ? [insertedBall] : [...state.cycleBalls, insertedBall];
+      const matchMeta: DbMatchRow = {
+        id: matchId,
+        title: cteRow.match_title,
+        team_a: cteRow.match_team_a,
+        team_b: cteRow.match_team_b,
+        status: cteRow.match_status,
+        current_cycle: Number(cteRow.match_current_cycle),
+        current_script_id: cteRow.match_current_script_id,
+        last_seq: Number(cteRow.match_last_seq),
+      };
 
       latestScoreboard = deriveMatchScoreboard(
         {
@@ -578,9 +759,20 @@ export class MatchSimulator {
         cycleBallsAfter,
       );
 
+      // Update in-memory leader state and precompute the next ball off-wire
+      state.match = matchMeta;
+      state.expectedDbLastSeq = matchMeta.last_seq;
+      state.expectedDbCycle = matchMeta.current_cycle;
+      state.lastSeq = insertedBall.seq;
+      state.cycle = matchMeta.current_cycle;
+      state.scriptId = matchMeta.current_script_id;
+      state.cycleBalls = cycleBallsAfter;
+      state.scoreboard = latestScoreboard;
+      state.preparedNext = computePreparedPlan(state, 'step');
+
       persistedBalls.push(insertedBall);
 
-      // Broadcast the persisted ball before settling predictions so realtime latency stays < 1s
+      // Persist-before-broadcast: Postgres CTE committed above; broadcast immediately now
       for (const listener of this.listeners) {
         try {
           await listener(insertedBall, latestScoreboard, false);
@@ -590,22 +782,23 @@ export class MatchSimulator {
       }
       defaultMetrics.recordCommitToBroadcastLatency(performance.now() - commitDonePerf);
 
-      const leaderboardUpdated = await settleCompletedOvers(matchId, latestScoreboard);
-      if (leaderboardUpdated) {
-        for (const lbListener of this.leaderboardListeners) {
-          try {
-            await lbListener(matchId);
-          } catch (err) {
-            console.error('[simulator] Leaderboard listener error:', err);
-          }
-        }
-      }
+      // Keep prediction settlement completely off the tick/broadcast critical path
+      lastSettlePromise = this.enqueueSettlement(matchId, latestScoreboard);
+    }
+
+    if (awaitSettlement && lastSettlePromise) {
+      await lastSettlePromise;
     }
 
     if (!latestScoreboard) {
-      const loaded = await loadCurrentCycleScoreboard(matchId);
-      if (!loaded) throw new AppError(404, `Match "${matchId}" not found`);
-      latestScoreboard = loaded.scoreboard;
+      const cached = this.leaderStates.get(matchId);
+      if (cached) {
+        latestScoreboard = cached.scoreboard;
+      } else {
+        const loaded = await loadCurrentCycleScoreboard(matchId);
+        if (!loaded) throw new AppError(404, `Match "${matchId}" not found`);
+        latestScoreboard = loaded.scoreboard;
+      }
     }
 
     return { balls: persistedBalls, scoreboard: latestScoreboard };
