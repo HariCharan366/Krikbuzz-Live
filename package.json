@@ -24,6 +24,7 @@
     "demo": "tsx scripts/demo.ts",
     "loadtest": "tsx scripts/loadtest.ts",
     "verify:live": "tsx scripts/verify-live.ts",
+    "smoke:live": "tsx scripts/live-smoke.ts",
     "pregen": "tsx scripts/pregenerate-commentary.ts"
   },
   "dependencies": {
