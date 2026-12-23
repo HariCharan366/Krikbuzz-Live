@@ -10,35 +10,35 @@ A plain-English walkthrough of how Krikbuzz Live works end-to-end, with exact fi
 
 ```text
 2.5s timer / Admin POST /simulate
-   └─► MatchSimulator.advanceBallsOnLeader()  [Postgres BEGIN..FOR UPDATE..INSERT..COMMIT]
-         ├─► settleCompletedOvers()           [Score finished overs idempotently]
-         └─► onBallPersisted()
-               ├─ 1. wsHub.broadcastBall()    [Immediate WS send + Redis Pub/Sub fan-out]
-               ├─ 2. dispatchCommentaryForBall() [Async cache/Gemini batch/template -> type:"commentary"]
-               └─ 3. generateInningsSummary()    [Async when innings ends -> type:"innings_summary"]
+   └─► MatchSimulator.advanceBallsOnLeader()  [1-RT atomic CTE: UPDATE matches + INSERT balls]
+         ├─► 1. onBallPersisted()
+         │     ├─ wsHub.broadcastBall()             [Immediate WS send (sentAt) + Redis Pub/Sub]
+         │     ├─ dispatchCommentaryForBall()       [Async cache/25-ball batch/template -> type:"commentary"]
+         │     └─ generateInningsSummary()          [Async when innings ends -> type:"innings_summary"]
+         └─► 2. enqueueSettlement()                 [Off critical path: score completed overs idempotently]
 ```
 
 1. **Trigger (Timer or Admin Click):**
-   - Every `2,500 ms`, the single leader's `tickTimer` ([src/engine/simulator.ts](src/engine/simulator.ts#L306-L314)) enqueues a 1-ball step onto `stepChain` via `enqueue()` ([src/engine/simulator.ts](src/engine/simulator.ts#L331-L335)).
-   - Manual admin triggers enter `POST /api/matches/:id/simulate` ([src/routes/matches.ts](src/routes/matches.ts#L126-L137)) guarded by `requireAuth` + `requireRole('admin')` ([src/middleware/auth.ts](src/middleware/auth.ts#L64-L98)), calling `simulator.stepMatch()` ([src/engine/simulator.ts](src/engine/simulator.ts#L343-L370)) which shares the exact same `enqueue()` chain so manual steps never collide with the timer.
-2. **Persist First in PostgreSQL:**
-   - Inside `advanceBallsOnLeader()` ([src/engine/simulator.ts](src/engine/simulator.ts#L376-L526)), Postgres begins a transaction, locks the match row (`SELECT ... FROM matches WHERE id = $1 FOR UPDATE`), computes `nextSeq = Math.max(match.last_seq, MAX(balls.seq)) + 1` ([src/engine/simulator.ts](src/engine/simulator.ts#L407-L414)), rolls over to a new random cycle script if finished (`L432-L437`), inserts the row into `balls` (`UNIQUE (match_id, seq)` at [src/db/schema.sql](src/db/schema.sql#L42)), updates `matches.last_seq`, and executes `COMMIT` (`L489`).
-3. **Derive State & Settle Predictions:**
-   - Pure function `deriveMatchScoreboard()` ([src/engine/scoring.ts](src/engine/scoring.ts#L443-L499)) recomputes runs, wickets, overs, CRR/RRR, batters, bowlers, fall of wickets, partnerships, and shot zones from the committed deliveries.
-   - `settleCompletedOvers()` ([src/engine/predictions.ts](src/engine/predictions.ts#L198-L276)) scores any newly completed over.
-4. **Broadcast Immediately (Never Block on AI):**
-   - `onBallPersisted` ([src/index.ts](src/index.ts#L72-L99)) calls `wsHub.broadcastBall(ball)` **first** ([src/ws/hub.ts](src/ws/hub.ts#L315-L331)): records broadcast latency ([src/lib/metrics.ts](src/lib/metrics.ts#L38-L45)), sends `{"type":"ball","seq":...}` to all local room sockets, and publishes to Redis (`originId` stamped in [src/ws/pubsub.ts](src/ws/pubsub.ts#L58-L117)) if `REDIS_URL` is configured.
-   - AI commentary runs floating-async afterward (`dispatchCommentaryForBall` at [src/ai/commentary.ts](src/ai/commentary.ts#L232-L272)), emitting `{"type":"commentary","seq":...}` later so slow or unavailable LLMs never delay the ball feed.
+   - Every `2,500 ms`, the single leader's `tickTimer` ([src/engine/simulator.ts](src/engine/simulator.ts#L477-L484)) enqueues a 1-ball step onto `stepChain` via `enqueue()` ([src/engine/simulator.ts](src/engine/simulator.ts#L503-L507)).
+   - Manual admin triggers enter `POST /api/matches/:id/simulate` ([src/routes/matches.ts](src/routes/matches.ts#L126-L137)) guarded by `requireAuth` + `requireRole('admin')` ([src/middleware/auth.ts](src/middleware/auth.ts#L64-L98)), calling `simulator.stepMatch()` ([src/engine/simulator.ts](src/engine/simulator.ts#L514-L545)) which shares the exact same `enqueue()` chain so manual steps never collide with the timer.
+2. **Persist First in One Atomic PostgreSQL Round Trip:**
+   - The leader holds warmed `LeaderMatchState` in memory (`warmLeaderState()` at [src/engine/simulator.ts](src/engine/simulator.ts#L551-L629)) and precomputes the next ball plan (`computePreparedPlan()` at `L139-L173`), rolling cycles on innings/script completion or resolving recovery position via `ballKey` (`resolveNextDeliveryIndex()` at `L219-L256`).
+   - Inside `advanceBallsOnLeader()` ([src/engine/simulator.ts](src/engine/simulator.ts#L682-L804)), `executeSingleRoundTripStep()` (`L631-L659`) runs ONE autocommit Postgres CTE (`SINGLE_ROUND_TRIP_STEP_SQL` at `L89-L137`) that optimistically checks `(last_seq, current_cycle)` on `matches`, increments `last_seq` monotonically, inserts the delivery into `balls` (`UNIQUE (match_id, seq)` at [src/db/schema.sql](src/db/schema.sql#L42)) with `created_at = clock_timestamp()`, and returns the joined match+ball row cleanly.
+3. **Derive State in Memory:**
+   - Pure function `deriveMatchScoreboard()` ([src/engine/scoring.ts](src/engine/scoring.ts#L443-L499)) recomputes runs, wickets, overs, CRR/RRR, batters, bowlers, fall of wickets, partnerships, and shot zones from the committed deliveries, and precomputes the next delivery off the wire.
+4. **Broadcast Immediately & Record `commitToBroadcastMs` (Never Block on AI or Settlement):**
+   - `onBallPersisted` ([src/index.ts](src/index.ts#L72-L99)) calls `wsHub.broadcastBall(ball)` **first** ([src/ws/hub.ts](src/ws/hub.ts#L326-L345)): stamps `sentAt`, sends `{"type":"ball","seq":...,"sentAt":...}` to all local room sockets, records broadcast latency ([src/lib/metrics.ts](src/lib/metrics.ts#L38-L53)), and publishes to Redis (`originId` stamped in [src/ws/pubsub.ts](src/ws/pubsub.ts#L58-L117)) if `REDIS_URL` is configured. Right afterward, `simulator.ts` logs `commitToBroadcastMs` (`L771`).
+   - Prediction settlement runs off the hot path via `enqueueSettlement()` ([src/engine/simulator.ts](src/engine/simulator.ts#L661-L680)), and AI commentary runs async afterward (`dispatchCommentaryForBall` at [src/ai/commentary.ts](src/ai/commentary.ts#L384-L454)), emitting `{"type":"commentary","seq":...}` later so slow or unavailable LLMs never delay the ball feed.
 5. **Client Receives & Re-Derives UI:**
-   - `createMatchWsClient()` ([web/src/lib/wsClient.ts](web/src/lib/wsClient.ts#L35-L94)) parses the incoming frame (`L54-L66`), updates `lastSeq`, and passes the ball into [MatchCentrePage.tsx](web/src/pages/MatchCentrePage.tsx#L211-L296), which updates `balls` state and recomputes `scoreboard` and `insights` in `useMemo` ([web/src/pages/MatchCentrePage.tsx](web/src/pages/MatchCentrePage.tsx#L336-L354)).
+   - `createMatchWsClient()` ([web/src/lib/wsClient.ts](web/src/lib/wsClient.ts#L35-L94)) parses the incoming frame (`L54-L66`), updates `lastSeq`, and passes the ball into [MatchCentrePage.tsx](web/src/pages/MatchCentrePage.tsx#L211-L296), which updates `balls` state (isolated per `cycle`) and recomputes `scoreboard` and `insights` in `useMemo` ([web/src/pages/MatchCentrePage.tsx](web/src/pages/MatchCentrePage.tsx#L336-L354)).
 
 | Step | File | Line Range |
 | :--- | :--- | :--- |
-| Leader advisory lock & 2.5 s timer | [src/engine/simulator.ts](src/engine/simulator.ts#L271-L335) | `L271-L335` |
-| Transactional ball insert (`FOR UPDATE`, `COMMIT`) | [src/engine/simulator.ts](src/engine/simulator.ts#L376-L526) | `L376-L526` |
+| Leader advisory lock & 2.5 s timer | [src/engine/simulator.ts](src/engine/simulator.ts#L440-L507) | `L440-L507` |
+| 1-RT atomic CTE ball insert (`clock_timestamp()`) | [src/engine/simulator.ts](src/engine/simulator.ts#L89-L137), [L631-L804](src/engine/simulator.ts#L631-L804) | `L89-L137`, `L631-L804` |
 | Pure scoreboard derivation | [src/engine/scoring.ts](src/engine/scoring.ts#L187-L499) | `L187-L499` |
 | Broadcast first, async AI commentary/summary | [src/index.ts](src/index.ts#L72-L99) | `L72-L99` |
-| Hub local dispatch + Redis Pub/Sub relay | [src/ws/hub.ts](src/ws/hub.ts#L314-L350) | `L314-L350` |
+| Hub local dispatch + Redis Pub/Sub relay | [src/ws/hub.ts](src/ws/hub.ts#L324-L360) | `L324-L360` |
 | Frontend WS client & live UI state merge | [web/src/pages/MatchCentrePage.tsx](web/src/pages/MatchCentrePage.tsx#L177-L354) | `L177-L354` |
 
 ---
@@ -175,13 +175,13 @@ Instead of passing scoreboard text to an LLM and trusting it to do math, **Ask t
 20. **How did you validate the scoring engine beyond manual unit cases?**
     - Tested across 50 randomized 2-innings T20 matches (`runs`, `wickets`, `legalBalls`, `overs`, `runRate`, target chases) compared against an independent reference cricket calculator ([tests/audit.scoring.property.test.ts](tests/audit.scoring.property.test.ts#L130-L199)).
 21. **Why hold the simulator advisory lock on a dedicated `pg.Client` instead of `pg.Pool`?**
-    - Postgres session advisory locks (`pg_try_advisory_lock`) bind to one TCP session; a pooled query could check out different connections or fail to detect socket drop. One dedicated `pg.Client` listens for `error`/`end` and immediately halts ticking until re-acquired ([src/engine/simulator.ts](src/engine/simulator.ts#L255-L329)).
+    - Postgres session advisory locks (`pg_try_advisory_lock`) bind to one TCP session; a pooled query could check out different connections or fail to detect socket drop. One dedicated `pg.Client` listens for `error`/`end` and immediately halts ticking until re-acquired ([src/engine/simulator.ts](src/engine/simulator.ts#L425-L501)).
 22. **Why won't automated tests contend with the live simulator's advisory lock on a shared database?**
     - Postgres advisory locks are cluster/database-wide rather than schema-scoped, so `computeMatchAdvisoryLockKeys()` hashes `(nodeEnv, schema)` into `namespaceKey` alongside `matchId` into `resourceKey` ([src/db/advisoryLock.ts](src/db/advisoryLock.ts#L26-L36)).
 23. **What happens if `seq` is advancing and you delete `demo` balls older than 6 hours?**
-    - `pruneDemoBallsOlderThan(6, 'demo')` deletes old `balls` rows while `matches.last_seq` preserves the highest `seq` watermark (`Math.max(match.last_seq, MAX(balls.seq)) + 1`), and `leaderboard_scores` lives in its own table ([src/engine/simulator.ts](src/engine/simulator.ts#L85-L97, L407-L414)).
+    - `pruneDemoBallsOlderThan(6, 'demo', { preserveCurrentCycle: true })` deletes finished-cycle old rows while keeping active-cycle deliveries up to 24h, `matches.last_seq` preserves the monotonic watermark, and `resolveNextDeliveryIndex()` resumes by `ballKey` rather than `cycleBalls.length` ([src/engine/simulator.ts](src/engine/simulator.ts#L194-L256)).
 24. **How do you guarantee a prediction right on the 1st-ball boundary locks cleanly?**
-    - Both `placePrediction()` ([src/engine/predictions.ts](src/engine/predictions.ts#L100-L121)) and `advanceBallsOnLeader()` lock the `matches` row with `FOR UPDATE` inside a transaction before reading/inserting `balls` and `predictions`.
+    - `placePrediction()` locks `matches FOR UPDATE` inside a Postgres transaction ([src/engine/predictions.ts](src/engine/predictions.ts#L100-L121)), while the simulator's `SINGLE_ROUND_TRIP_STEP_SQL` executes an `UPDATE matches ...` CTE ([src/engine/simulator.ts](src/engine/simulator.ts#L89-L137)). Postgres's row-level write lock on `matches` strictly serializes the ball insert against any concurrent prediction.
 25. **How does the leaderboard break ties and compute streaks/accuracy?**
     - Ordered by `total_points DESC, exact_hits DESC, predictions_count ASC, user_id ASC`, with `accuracyPct = round((exactHits / count) * 100)` and `currentStreak` counting consecutive `points > 0` settled predictions backwards ([src/engine/predictions.ts](src/engine/predictions.ts#L278-L338)).
 26. **How is the `"Fan of the Over"` badge chosen?**
@@ -200,13 +200,13 @@ Instead of passing scoreboard text to an LLM and trusting it to do math, **Ask t
 31. **How does moderation catch Hindi, Telugu, and English abuse offline without leaking prompts?**
     - `isBlocklistedText()` normalizes leetspeak, collapses spaced single letters and trailing character stretches, and matches Latin + script blocklists locally (`422`), then isolates non-blocked text in escaped `<untrusted_chat_message>` XML tags for Groq fallback ([src/ai/moderation.ts](src/ai/moderation.ts#L93-L220)).
 32. **Why pre-generate commentary in 25-ball batches and push `type: "commentary"` separately?**
-    - Avoids burning free-tier daily quotas at 1 ball / 2.5 s (~34,560 balls/day) and ensures `wsHub.broadcastBall(ball)` always fires before `dispatchCommentaryForBall()` ([src/ai/commentary.ts](src/ai/commentary.ts#L147-L272), [src/index.ts](src/index.ts#L74-L82)).
+    - Avoids burning free-tier daily quotas at 1 ball / 2.5 s (~34,560 balls/day), pre-fetches upcoming blocks via `scheduleNextBlockLookahead()` (`idx % 25 >= 15`), and ensures `wsHub.broadcastBall(ball)` always fires before `dispatchCommentaryForBall()` ([src/ai/commentary.ts](src/ai/commentary.ts#L248-L454), [src/index.ts](src/index.ts#L74-L82)).
 33. **How does Ask the Match block fabricated statistics under prompt injection?**
     - Constrains LLM output to `askIntentSchema` (8 typed functions, never SQL), computes `facts` server-side, refuses unanswerable intents, and rejects any phrasing containing digits outside `facts` via `verifyNumericGrounding()` ([src/ai/ask.ts](src/ai/ask.ts#L15-L479)).
 34. **How are G2 Innings Summary and Win Probability calculated without hallucination?**
     - Both extract numbers exclusively from `deriveMatchScoreboard()`: G2 validates optional LLM bullets via `verifyNumericGrounding()` ([src/ai/summary.ts](src/ai/summary.ts#L120-L246)), and win probability runs the documented `logistic-t20-v1` sigmoid in code ([src/engine/insights.ts](src/engine/insights.ts#L3-L251)).
-35. **Why reserve Groq for interactive routes and Gemini for 25-ball batches?**
-    - Separates high-RPM/batch quota usage (`gemini-3.5-flash-lite`) from low-latency user chat/Ask (`openai/gpt-oss-20b`), with cross-provider fallback, 60 s `429` cooldowns, and `max_tokens >= 1024` for reasoning models ([src/ai/llm.ts](src/ai/llm.ts#L128-L220)).
+35. **How do Groq/Gemini quotas stay isolated so chat moderation neither stalls `429` limits nor starves Ask?**
+    - Chat checks `chatRateLimiter` (5/10 s) *before* moderation ([src/routes/chat.ts](src/routes/chat.ts#L79-L83)). Batch commentary (`gemini-3.5-flash-lite`) and interactive Ask (`openai/gpt-oss-20b`) use RPM-paced `ProviderRunner` queues, while `completeModeration()` runs on an isolated fast lane with `<= 1.8 s` timeout, bounded concurrency (`4`), no RPM spacing, and a `<= 40%` Groq budget cap that yields whenever Ask has queued work ([src/ai/llm.ts](src/ai/llm.ts#L207-L315)).
 36. **How does live-feed-first load shedding work?**
     - `createLoadShedder()` monitors event-loop p95 lag (`monitorEventLoopDelay`) and returns `503 Retry-After: 2` only on secondary routes (`/ask`, `/summary`, `POST /chat`, `POST /reactions`), keeping `/api/health`, `/matches/:id/balls`, and `/ws` flowing ([src/middleware/loadShed.ts](src/middleware/loadShed.ts#L22-L68), [src/app.ts](src/app.ts#L96-L101)).
 37. **What does `/api/metrics` expose and who can read it?**
@@ -216,9 +216,12 @@ Instead of passing scoreboard text to an LLM and trusting it to do math, **Ask t
 39. **How does PWA offline mode handle poor mobile connectivity without hiding live errors?**
     - [web/public/sw.js](web/public/sw.js#L25-L76) serves network-first cached `/api/matches` and scorecard snapshots when offline, [web/src/App.tsx](web/src/App.tsx#L117-L124) displays an explicit offline banner, and reconnecting updates via `?since=<lastSeq>` plus the Catch-Up banner.
 40. **What breaks first at 100,000 concurrent fans, backed by your measured numbers?**
-    - **Measured local baseline (`dist/index.js`, `50` WS clients, 15 s):** `88 MB` RSS, `13 ms` event-loop lag, `p50=0 ms / p95=434 ms / max=435 ms` persist-to-receive latency, and `p95=7 ms / max=12 ms` WS fan-out spread ([ARCHITECTURE.md](ARCHITECTURE.md#L84-L109)).
+    - **Measured baselines (`scripts/loadtest.ts` + live Render `/api/metrics`):**
+      - **Calibrated Live Render (`50` WS clients, `12 s`, `300` deliveries):** `50/50` connected, `0` missing/dups/gaps, `persistToReceiveMs` `p50=246 ms / p95=581 ms / max=945 ms`, `sentToReceiveMs` `p50=209 ms / p95=259 ms`, `fanoutSpreadMs` `p50=3 ms / p95=14 ms`.
+      - **Live Render Server (`/api/metrics`):** `109 MB` RSS, `0 ms` event-loop lag, `commitToBroadcastMs` `p50=0.57 ms / p95=0.98 ms` (`max=2.73 ms`).
+      - **Localhost `127.0.0.1` (`50` WS clients):** `p50=1 ms / p95=7 ms / max=12 ms` WS fan-out spread.
     - **What breaks first at `100,000` (`2,000x` scale):**
-      1. **RAM & File Descriptors:** At `~25–40 KB` per TLS/WebSocket socket, `100,000` connections require `~2.5–4.0 GB` RAM, crashing a `512 MB` Render Free container and exhausting `ulimit -n` long before 100k.
-      2. **Single-Event-Loop Broadcast Saturation:** Scaling `~7–12 ms` fan-out across `50` sockets (`~0.14–0.24 ms/socket` serial JSON/write work) to `100,000` sockets in one loop stalls fan-out to `~14–24 s`, breaking the `< 1 s` SLA and tripping event-loop load shedding.
+      1. **RAM & File Descriptors:** At `~25–40 KB` per TLS/WebSocket socket, `100,000` connections require `~2.5–4.0 GB` RAM, crashing a `512 MB` Render Free container (`109 MB` base RSS) and exhausting `ulimit -n` long before 100k.
+      2. **Single-Event-Loop Broadcast Saturation:** Scaling `~7–14 ms` `p95` spread across `50` sockets (`~0.14–0.28 ms/socket` serial JSON/write work) to `100,000` sockets in one loop stalls fan-out to `~14–28 s`, breaking the `< 1 s` SLA and tripping event-loop load shedding.
       3. **Reconnect DB Storm:** Simultaneous mobile reconnects hitting `SELECT ... FROM balls` flood `pg.Pool(max: 8)` (`max` on Supabase Free).
     - **Fix:** Shard `20–50` stateless WS edge nodes (~2k–5k sockets each) behind G1 Redis Pub/Sub ([src/ws/pubsub.ts](src/ws/pubsub.ts#L58-L117)), serialize the ball frame once per match tick, serve recent `?since=` catch-ups from a Redis 500-ball ring buffer (zero Postgres hits), and move rate limits/reads to Redis + read replicas.

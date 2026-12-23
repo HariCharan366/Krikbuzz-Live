@@ -89,10 +89,13 @@ If a client opens `/ws` and the server queries Postgres *before* subscribing it 
 
 ## 5. Anti-Hallucination, Code-Computed Insights & Reliability (`src/ai/`, `src/engine/insights.ts`, `src/middleware/loadShed.ts`)
 
-- **Dual-provider split & graceful fallback (`src/ai/llm.ts`):** Gemini handles 25-ball commentary batches; Groq is reserved for realtime moderation (`src/ai/moderation.ts`) and Ask (`src/ai/ask.ts`), with cross-provider failover, per-provider RPM spacing, `429` cooldown circuit-breakers, and full non-AI fallbacks.
+- **Dual-provider split & isolated moderation fast lane (`src/ai/llm.ts`, `src/routes/chat.ts`):**
+  - Gemini (`gemini-3.5-flash-lite`) handles 25-ball commentary batches (`role: 'batch'`) via its RPM-paced `ProviderRunner`, while Groq (`openai/gpt-oss-20b`) handles Ask (`role: 'interactive'`) with cross-provider fallback, `429` cooldown circuit-breakers, and full deterministic non-AI fallbacks.
+  - Chat runs `chatRateLimiter` (5 attempts per 10 s per user) **before** `moderateChatMessage()`, ensuring the 6th sequential attempt reliably triggers `429` even when moderation runs async checks.
+  - Realtime moderation (`role: 'moderation'`) evaluates `isBlocklistedText()` + an in-memory LRU instantaneously first (`422` immediately), then calls `completeModeration()` on an isolated fast lane (no RPM queue wait, `<= 1.8 s` LLM timeout + `1.5 s` race fallback, concurrency limit `4`, isolated cooldowns, and a `<= 40%` Groq budget cap yielding whenever Ask has queued work so chat spikes cannot starve Ask).
 - **Ask & Summary grounding:** LLM never generates SQL; it picks from 8 Zod schemas (`askIntentSchema`), server computes `facts` from `deriveMatchScoreboard()`, unanswerable questions return explicit refusals, and `verifyNumericGrounding()` ensures every numeric literal in LLM phrasing exists in `facts` (verified across 30 factual/unanswerable/injection questions and G2 summaries).
 - **Code-computed win probability (`src/engine/insights.ts`):** Documented `logistic-t20-v1` sigmoid formula over CRR/RRR, wickets, and balls remaining; Key Moments are extracted deterministically from stored balls.
-- **Live-feed-first load shedding & telemetry (`src/middleware/loadShed.ts`, `src/routes/metrics.ts`):** Admin-only `/api/metrics` exposes live WS connections, ball broadcast `p50/p95/max` latency, LLM queue depth, and `monitorEventLoopDelay` lag. When event-loop p95 lag exceeds threshold (`250 ms`), non-critical endpoints (`/ask`, `/summary`, `POST /chat`, `POST /reactions`) return `503 Retry-After: 2`, leaving `/api/health`, `/api/matches`, `/api/matches/:id/balls`, and `/ws` completely protected.
+- **Live-feed-first load shedding & telemetry (`src/middleware/loadShed.ts`, `src/routes/metrics.ts`):** Admin-only `/api/metrics` exposes live WS connections, `commitToBroadcastMs` and end-to-end `broadcastLatencyMs` (`p50/p95/max`), `llmProviders` / `commentaryStats` / `llmQueueDepth`, and `monitorEventLoopDelay` lag. When event-loop p95 lag exceeds threshold (`250 ms`), non-critical endpoints (`/ask`, `/summary`, `POST /chat`, `POST /reactions`) return `503 Retry-After: 2`, leaving `/api/health`, `/api/matches`, `/api/matches/:id/balls`, and `/ws` completely protected.
 
 ---
 
@@ -109,17 +112,21 @@ If a client opens `/ws` and the server queries Postgres *before* subscribing it 
 
 ## 7. Measured Baseline & What Breaks First at 100,000 Concurrent Fans
 
-### Measured Local Baseline (Built Server `dist/index.js`, 50 WS Clients)
-- **50-client WS loadtest (15 s, `scripts/loadtest.ts` vs `127.0.0.1:3096`):** `50/50` connected, `6` live balls (`seq 258..263`), `0` missing, `0` duplicates, `0` gaps, persist-to-receive `p50=0 ms / p95=434 ms / max=435 ms`, WS fan-out spread `p50=1 ms / p95=7 ms / max=12 ms`.
-- **Runtime footprint at idle/50-client test (`/api/metrics`):** `88 MB` RSS memory, `13 ms` event-loop p95 lag.
+### Measured Baselines (50 WS Clients + Live Server `/api/metrics`)
+- **Calibrated Live Render 50-client WS loadtest (`12 s`, `scripts/loadtest.ts` vs `wss://krikbuzz-live-yaj1.onrender.com/ws?matchId=demo`):**
+  - `50/50` connected (`clockSync`: `minRtt=441 ms`, `medianRtt=547 ms`, `estimatedOffset=138 ms`), `6` live balls (`seq 14631..14636`, `300` client deliveries), `0` missing, `0` duplicates, `0` seq gaps.
+  - `persistToReceiveMs` (`0` negative / `0` clamped): `p50=246 ms`, `p95=581 ms`, `max=945 ms` (within the `< 1 s` target even across Render ↔ Supabase Mumbai ↔ remote client).
+  - `sentToReceiveMs` (`0` negative / `0` clamped): `p50=209 ms`, `p95=259 ms`, `max=610 ms`; `fanoutSpreadMs`: `p50=3 ms`, `p95=14 ms`, `max=407 ms`.
+- **Live Render Server Footprint (`/api/metrics` over `91` samples):** `109 MB` RSS memory, `0 ms` event-loop p95 lag, `commitToBroadcastMs` `p50=0.57 ms / p95=0.98 ms / max=2.73 ms`, `broadcastLatencyMs` `p50=34 ms / p95=37 ms / max=53 ms`.
+- **Localhost 50-client spread baseline (`127.0.0.1`):** `50/50` connected, `0` missing/dups/gaps, local WS fan-out spread `p50=1 ms / p95=7 ms / max=12 ms`.
 
 ### Bottleneck Analysis at 100,000 Concurrent Fans
 At `100,000` concurrent WebSocket fans on one Render Free Node.js instance (`512 MB` RAM), **three bottlenecks hit in order**:
-1. **Memory & OS File Descriptors (~2,000x measured socket count):** Even at ~`25–40 KB` per TLS/WS socket (`uWebSockets`/`ws` + Node TCP buffers), `100,000` connections require **`~2.5–4.0 GB` RAM**, exceeding Render's `512 MB` limit and hitting Linux `ulimit -n` file descriptor ceilings long before reaching 100k.
-2. **Single-Event-Loop Fan-Out Latency:** Fanning one delivery to `100,000` sockets sequentially in one Node event loop (`~12 ms` measured for `50` sockets ≈ `~0.2 ms/socket` end-to-end TCP queue + JS overhead, or `~2–8 s` serialized across 100k writes) breaches the `< 1 s` realtime SLA (`p95 > 1000 ms`) and starves HTTP endpoints (triggering event-loop load shedding).
+1. **Memory & OS File Descriptors (~2,000x measured socket count):** Even at ~`25–40 KB` per TLS/WS socket (`ws` + Node TCP buffers), `100,000` connections require **`~2.5–4.0 GB` RAM**, exceeding Render's `512 MB` limit (`109 MB` already baseline before fan TLS buffers) and hitting Linux `ulimit -n` file descriptor ceilings long before reaching 100k.
+2. **Single-Event-Loop Fan-Out Latency:** Fanning one delivery sequentially in Node (`~7–14 ms` measured `p95` spread for `50` sockets ≈ `~0.14–0.28 ms/socket` of JSON/WS framing and socket writes) scales linearly to **`~14–28 s`** across `100,000` connections, breaching the `< 1 s` realtime SLA (`p95 > 1000 ms`) and tripping event-loop load shedding (`250 ms` p95 lag threshold).
 3. **Database Replay Storm on Reconnect:** If a mobile carrier drop causes `100,000` clients to reconnect simultaneously with `?since=N`, `100,000` parallel `SELECT * FROM balls` queries overwhelm our `pg.Pool(max: 8)` and Supabase Free connection limits immediately.
 
 ### Exact Architectural Fix for 100,000 Fans
-1. **Stateless WS Edge Shards + G1 Redis Pub/Sub (started in `src/ws/pubsub.ts`):** Keep **one** advisory-locked simulator writer publishing each ball once (`~300 bytes`), and scale `20–50` stateless WS gateway instances (~`2,000–5,000` sockets/node), pre-serializing `{ type: 'ball', ... }` JSON once per ball.
+1. **Stateless WS Edge Shards + G1 Redis Pub/Sub (implemented behind `REDIS_URL` in `src/ws/pubsub.ts`):** Keep **one** advisory-locked simulator writer publishing each ball once (`~300 bytes`), and scale `20–50` stateless WS gateway instances (~`2,000–5,000` sockets/node), pre-serializing `{ type: 'ball', ... }` JSON once per ball.
 2. **Redis Ring Buffer for `?since=` Replay:** Store the last `500` deliveries per match in a Redis Sorted Set/Stream so `99%` of reconnect catch-ups resolve in `< 2 ms` from RAM with **zero Postgres queries**, touching Postgres read replicas only for deep history.
 3. **Distributed Rate Limits & Read Caching:** Move sliding-window limiters (`login`, `chat`, `reactions`) to Redis atomic `INCR`/`EXPIRE` and front `GET /api/matches` + `leaderboard` with `1–2 s` CDN/Redis micro-caching.
