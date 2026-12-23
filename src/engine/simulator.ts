@@ -11,6 +11,7 @@ import { AppError } from '../middleware/error.js';
 import { settleCompletedOvers } from './predictions.js';
 import { deriveMatchScoreboard, toBallRecord } from './scoring.js';
 import { getScriptById, pickRandomScriptId } from './scripts.js';
+import { defaultMetrics } from '../lib/metrics.js';
 import type { BallRecord, MatchScoreboard } from './types.js';
 
 export const DEMO_MATCH_ID = 'demo';
@@ -442,6 +443,7 @@ export class MatchSimulator {
       let insertedBall: BallRecord;
       let cycleBallsAfter: BallRecord[];
       let matchMeta: DbMatchRow;
+      let commitDonePerf = 0;
 
       try {
         await client.query('BEGIN');
@@ -547,6 +549,7 @@ export class MatchSimulator {
         );
 
         await client.query('COMMIT');
+        commitDonePerf = performance.now();
 
         insertedBall = mapBallRow(insertRes.rows[0]);
         cycleBallsAfter = [...cycleBalls, insertedBall];
@@ -585,6 +588,7 @@ export class MatchSimulator {
           console.error('[simulator] Listener error after persist:', err);
         }
       }
+      defaultMetrics.recordCommitToBroadcastLatency(performance.now() - commitDonePerf);
 
       const leaderboardUpdated = await settleCompletedOvers(matchId, latestScoreboard);
       if (leaderboardUpdated) {

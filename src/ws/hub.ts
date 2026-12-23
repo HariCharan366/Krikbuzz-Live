@@ -65,7 +65,11 @@ export function attachWebSocketHub(
   function deliverBallLocally(ball: BallRecord): void {
     const set = rooms.get(ball.matchId);
     if (!set || set.size === 0) return;
-    const serialized = JSON.stringify({ type: 'ball', ...ball });
+    const serialized = JSON.stringify({
+      type: 'ball',
+      ...ball,
+      sentAt: new Date().toISOString(),
+    });
     for (const entry of set) {
       dispatchFrame(entry, { seq: ball.seq, serialized });
     }
@@ -255,7 +259,10 @@ export function attachWebSocketHub(
       let maxReplayedSeq = since ?? 0;
       for (const row of ballsRes.rows) {
         const ball = mapBallRow(row);
-        const sent = safeSend(entry, JSON.stringify({ type: 'ball', ...ball }));
+        const sent = safeSend(
+          entry,
+          JSON.stringify({ type: 'ball', ...ball, sentAt: new Date().toISOString() }),
+        );
         if (!sent) return;
         if (ball.seq > maxReplayedSeq) {
           maxReplayedSeq = ball.seq;
@@ -313,11 +320,11 @@ export function attachWebSocketHub(
   return {
     wss,
     broadcastBall: (ball: BallRecord) => {
+      deliverBallLocally(ball);
       const createdMs = Date.parse(ball.createdAt);
       if (Number.isFinite(createdMs)) {
         defaultMetrics.recordBroadcastLatency(Date.now() - createdMs);
       }
-      deliverBallLocally(ball);
       if (broadcastBus && broadcastBus.mode === 'redis') {
         void broadcastBus
           .publish({

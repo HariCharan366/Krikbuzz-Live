@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 
 interface CliArgs {
@@ -5,6 +6,31 @@ interface CliArgs {
   clients: number;
   durationSec: number;
   matchId: string;
+}
+
+export interface HandshakeSyncSample {
+  connectStartedMs: number;
+  connectedReceivedMs: number;
+  serverTimeMs: number;
+}
+
+export interface ClockSyncEstimate {
+  connectedSamples: number;
+  minHandshakeRttMs: number;
+  medianHandshakeRttMs: number;
+  estimatedOffsetMs: number;
+}
+
+export interface LatencyDistributionSummary {
+  samples: number;
+  negativeCount: number;
+  clampedCount: number;
+  minRawMs: number;
+  rawP50Ms: number;
+  rawP95Ms: number;
+  p50: number;
+  p95: number;
+  max: number;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -47,6 +73,99 @@ function percentile(sorted: number[], p: number): number {
   return sorted[Math.max(0, idx)];
 }
 
+/**
+ * Estimates serverMinusClientMs via Cristian's round-trip halving on the
+ * `"connected"` frame's `serverTime`. Selects the lowest-RTT sample across
+ * clients to minimize TLS/TCP handshake queueing distortion.
+ */
+export function estimateClockOffset(samples: ReadonlyArray<HandshakeSyncSample>): ClockSyncEstimate {
+  const computed = samples
+    .filter(
+      (s) =>
+        Number.isFinite(s.connectStartedMs) &&
+        Number.isFinite(s.connectedReceivedMs) &&
+        Number.isFinite(s.serverTimeMs),
+    )
+    .map((s) => {
+      const rttMs = Math.max(0, s.connectedReceivedMs - s.connectStartedMs);
+      const clientMidpointMs = s.connectStartedMs + rttMs / 2;
+      return {
+        rttMs,
+        offsetMs: s.serverTimeMs - clientMidpointMs,
+      };
+    })
+    .sort((a, b) => a.rttMs - b.rttMs);
+
+  if (computed.length === 0) {
+    return {
+      connectedSamples: 0,
+      minHandshakeRttMs: 0,
+      medianHandshakeRttMs: 0,
+      estimatedOffsetMs: 0,
+    };
+  }
+
+  const rtts = computed.map((c) => c.rttMs);
+  return {
+    connectedSamples: computed.length,
+    minHandshakeRttMs: Math.round(computed[0].rttMs),
+    medianHandshakeRttMs: Math.round(percentile(rtts, 50)),
+    estimatedOffsetMs: Math.round(computed[0].offsetMs),
+  };
+}
+
+/**
+ * Summarizes offset-corrected latency values while reporting exact counts of
+ * raw negative samples before non-negative clamping.
+ */
+export function summarizeLatencySamples(rawValues: ReadonlyArray<number>): LatencyDistributionSummary {
+  if (rawValues.length === 0) {
+    return {
+      samples: 0,
+      negativeCount: 0,
+      clampedCount: 0,
+      minRawMs: 0,
+      rawP50Ms: 0,
+      rawP95Ms: 0,
+      p50: 0,
+      p95: 0,
+      max: 0,
+    };
+  }
+
+  let negativeCount = 0;
+  let clampedCount = 0;
+  const roundedRaw: number[] = [];
+  const clamped: number[] = [];
+
+  for (const val of rawValues) {
+    const rounded = Math.round(val);
+    roundedRaw.push(rounded);
+    if (val < 0) {
+      negativeCount += 1;
+      clampedCount += 1;
+      clamped.push(0);
+    } else {
+      clamped.push(rounded);
+    }
+  }
+
+  roundedRaw.sort((a, b) => a - b);
+  clamped.sort((a, b) => a - b);
+
+  return {
+    samples: rawValues.length,
+    negativeCount,
+    clampedCount,
+    minRawMs: roundedRaw[0],
+    rawP50Ms: percentile(roundedRaw, 50),
+    rawP95Ms: percentile(roundedRaw, 95),
+    p50: percentile(clamped, 50),
+    p95: percentile(clamped, 95),
+    max: clamped[clamped.length - 1] ?? 0,
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const wsUrl = toWsUrl(args.url, args.matchId);
@@ -54,15 +173,22 @@ async function main() {
     `[loadtest] Connecting ${args.clients} WebSocket clients to ${wsUrl} for ${args.durationSec}s...`,
   );
 
+  interface ArrivalSample {
+    now: number;
+    createdAtMs: number | null;
+    sentAtMs: number | null;
+  }
+
   interface ClientStats {
     connected: boolean;
     seenSeqs: number[];
-    arrivalBySeq: Map<number, { now: number; persistMs: number | null }>;
+    arrivalBySeq: Map<number, ArrivalSample>;
     duplicates: number;
     errors: number;
   }
 
   const clientStats: ClientStats[] = [];
+  const syncSamples: HandshakeSyncSample[] = [];
   const sockets: WebSocket[] = [];
 
   await Promise.all(
@@ -77,6 +203,7 @@ async function main() {
       clientStats[idx] = stat;
 
       return new Promise<void>((resolve) => {
+        const connectStartedMs = Date.now();
         const ws = new WebSocket(wsUrl);
         sockets.push(ws);
 
@@ -89,10 +216,28 @@ async function main() {
 
         ws.on('message', (raw) => {
           const now = Date.now();
-          let msg: { type?: string; seq?: number; createdAt?: string };
+          let msg: {
+            type?: string;
+            seq?: number;
+            createdAt?: string;
+            sentAt?: string;
+            serverTime?: string;
+          };
           try {
-            msg = JSON.parse(String(raw)) as { type?: string; seq?: number; createdAt?: string };
+            msg = JSON.parse(String(raw)) as typeof msg;
           } catch {
+            return;
+          }
+
+          if (msg.type === 'connected' && typeof msg.serverTime === 'string') {
+            const serverTimeMs = Date.parse(msg.serverTime);
+            if (Number.isFinite(serverTimeMs)) {
+              syncSamples.push({
+                connectStartedMs,
+                connectedReceivedMs: now,
+                serverTimeMs,
+              });
+            }
             return;
           }
 
@@ -104,8 +249,12 @@ async function main() {
           }
           stat.seenSeqs.push(msg.seq);
           const createdMs = msg.createdAt ? Date.parse(msg.createdAt) : Number.NaN;
-          const persistMs = Number.isNaN(createdMs) ? null : Math.max(0, now - createdMs);
-          stat.arrivalBySeq.set(msg.seq, { now, persistMs });
+          const sentMs = msg.sentAt ? Date.parse(msg.sentAt) : Number.NaN;
+          stat.arrivalBySeq.set(msg.seq, {
+            now,
+            createdAtMs: Number.isNaN(createdMs) ? null : createdMs,
+            sentAtMs: Number.isNaN(sentMs) ? null : sentMs,
+          });
         });
 
         ws.on('error', () => {
@@ -118,7 +267,7 @@ async function main() {
   );
 
   const connectedCount = clientStats.filter((c) => c.connected).length;
-  // Allow initial DB replay to settle on all connected clients before taking baseline seq
+  // Allow initial DB replay & connected frame to settle on all clients before taking baseline seq
   await new Promise((r) => setTimeout(r, 2_000));
 
   let baselineSeq = 0;
@@ -137,6 +286,8 @@ async function main() {
     ws.close();
   }
 
+  const clockSync = estimateClockOffset(syncSamples);
+
   const allLiveSeqs = Array.from(
     new Set(clientStats.flatMap((c) => c.seenSeqs.filter((s) => s > baselineSeq))),
   ).sort((a, b) => a - b);
@@ -154,7 +305,8 @@ async function main() {
   let missingCount = 0;
   let duplicateCount = 0;
   let gapCount = 0;
-  const persistDelaysMs: number[] = [];
+  const rawPersistDelaysMs: number[] = [];
+  const rawSentDelaysMs: number[] = [];
   const spreadDelaysMs: number[] = [];
 
   for (const stat of clientStats) {
@@ -169,7 +321,13 @@ async function main() {
       if (!rec) {
         missingCount += 1;
       } else {
-        if (rec.persistMs !== null) persistDelaysMs.push(rec.persistMs);
+        const correctedReceiptMs = rec.now + clockSync.estimatedOffsetMs;
+        if (rec.createdAtMs !== null) {
+          rawPersistDelaysMs.push(correctedReceiptMs - rec.createdAtMs);
+        }
+        if (rec.sentAtMs !== null) {
+          rawSentDelaysMs.push(correctedReceiptMs - rec.sentAtMs);
+        }
         const earliest = firstArrivalBySeq.get(seq);
         if (earliest !== undefined) spreadDelaysMs.push(rec.now - earliest);
       }
@@ -181,7 +339,6 @@ async function main() {
     }
   }
 
-  const sortedPersist = [...persistDelaysMs].sort((a, b) => a - b);
   const sortedSpread = [...spreadDelaysMs].sort((a, b) => a - b);
 
   const report = {
@@ -194,11 +351,9 @@ async function main() {
     missingDeliveries: missingCount,
     duplicateDeliveries: duplicateCount,
     seqGaps: gapCount,
-    persistToReceiveMs: {
-      p50: percentile(sortedPersist, 50),
-      p95: percentile(sortedPersist, 95),
-      max: sortedPersist[sortedPersist.length - 1] ?? 0,
-    },
+    clockSync,
+    persistToReceiveMs: summarizeLatencySamples(rawPersistDelaysMs),
+    sentToReceiveMs: summarizeLatencySamples(rawSentDelaysMs),
     fanoutSpreadMs: {
       p50: percentile(sortedSpread, 50),
       p95: percentile(sortedSpread, 95),
@@ -219,7 +374,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('[loadtest] Fatal:', err);
-  process.exit(1);
-});
+const isDirectExecution =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectExecution) {
+  main().catch((err) => {
+    console.error('[loadtest] Fatal:', err);
+    process.exit(1);
+  });
+}

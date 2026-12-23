@@ -18,6 +18,7 @@ interface BallFrame {
   type: string;
   seq: number;
   cycle: number;
+  sentAt?: string;
 }
 
 describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
@@ -250,6 +251,8 @@ describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
           ws.on('message', (raw) => {
             const msg = JSON.parse(String(raw)) as BallFrame;
             if (msg.type === 'ball') {
+              expect(typeof msg.sentAt).toBe('string');
+              expect(Number.isFinite(Date.parse(msg.sentAt!))).toBe(true);
               seen.push(msg.seq);
               if (seen.length === 6) {
                 clearTimeout(timer);

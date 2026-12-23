@@ -16,6 +16,7 @@ export interface RuntimeMetricsSnapshot {
   memoryMb: number;
   wsConnections: number;
   broadcastLatencyMs: BroadcastLatencySnapshot;
+  commitToBroadcastMs: BroadcastLatencySnapshot;
   llmQueueDepth: LlmQueueDepthSnapshot;
   loadShed: {
     active: boolean;
@@ -30,18 +31,48 @@ function percentile(sorted: number[], p: number): number {
   return sorted[Math.max(0, idx)];
 }
 
-export class RuntimeMetrics {
+class LatencySeries {
   private readonly samples: number[] = [];
-  private lastLatencyMs = 0;
-  private shedCount = 0;
+  private lastMs = 0;
 
-  recordBroadcastLatency(ms: number): void {
-    const safe = Math.max(0, Math.round(ms));
-    this.lastLatencyMs = safe;
+  record(ms: number, decimals = 0): void {
+    const factor = 10 ** decimals;
+    const safe = Math.max(0, Math.round(ms * factor) / factor);
+    this.lastMs = safe;
     this.samples.push(safe);
     if (this.samples.length > MAX_LATENCY_SAMPLES) {
       this.samples.shift();
     }
+  }
+
+  reset(): void {
+    this.samples.length = 0;
+    this.lastMs = 0;
+  }
+
+  snapshot(): BroadcastLatencySnapshot {
+    const sorted = [...this.samples].sort((a, b) => a - b);
+    return {
+      samples: sorted.length,
+      lastMs: this.lastMs,
+      p50Ms: percentile(sorted, 50),
+      p95Ms: percentile(sorted, 95),
+      maxMs: sorted[sorted.length - 1] ?? 0,
+    };
+  }
+}
+
+export class RuntimeMetrics {
+  private readonly broadcastLatency = new LatencySeries();
+  private readonly commitToBroadcastLatency = new LatencySeries();
+  private shedCount = 0;
+
+  recordBroadcastLatency(ms: number): void {
+    this.broadcastLatency.record(ms, 0);
+  }
+
+  recordCommitToBroadcastLatency(ms: number): void {
+    this.commitToBroadcastLatency.record(ms, 2);
   }
 
   incrementShedCount(): void {
@@ -49,20 +80,17 @@ export class RuntimeMetrics {
   }
 
   reset(): void {
-    this.samples.length = 0;
-    this.lastLatencyMs = 0;
+    this.broadcastLatency.reset();
+    this.commitToBroadcastLatency.reset();
     this.shedCount = 0;
   }
 
   getBroadcastLatency(): BroadcastLatencySnapshot {
-    const sorted = [...this.samples].sort((a, b) => a - b);
-    return {
-      samples: sorted.length,
-      lastMs: this.lastLatencyMs,
-      p50Ms: percentile(sorted, 50),
-      p95Ms: percentile(sorted, 95),
-      maxMs: sorted[sorted.length - 1] ?? 0,
-    };
+    return this.broadcastLatency.snapshot();
+  }
+
+  getCommitToBroadcastLatency(): BroadcastLatencySnapshot {
+    return this.commitToBroadcastLatency.snapshot();
   }
 
   getSnapshot(input: {
@@ -78,6 +106,7 @@ export class RuntimeMetrics {
       memoryMb: Math.round(mem.rss / (1024 * 1024)),
       wsConnections: input.wsConnections,
       broadcastLatencyMs: this.getBroadcastLatency(),
+      commitToBroadcastMs: this.getCommitToBroadcastLatency(),
       llmQueueDepth: input.llmQueueDepth,
       loadShed: {
         active: input.loadShedActive,

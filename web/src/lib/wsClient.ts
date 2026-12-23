@@ -5,7 +5,7 @@ export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'e
 
 export type WsServerMessage =
   | { type: 'connected'; matchId: string; since: number | null; serverTime: string }
-  | ({ type: 'ball' } & BallRecord)
+  | ({ type: 'ball'; sentAt?: string } & BallRecord)
   | { type: 'commentary'; seq: number; commentary: string }
   | { type: 'chat'; message: { id: number; matchId: string; userId: number; userName: string; text: string; createdAt: string } }
   | { type: 'leaderboard'; matchId: string }

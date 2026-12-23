@@ -8,9 +8,12 @@ import { runMigrations } from '../src/db/migrate.js';
 import { withDbRetry } from '../src/db/pool.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { formatStructuredLog } from '../src/lib/logger.js';
-import { RuntimeMetrics } from '../src/lib/metrics.js';
+import { defaultMetrics, RuntimeMetrics } from '../src/lib/metrics.js';
 import { createLoadShedder } from '../src/middleware/loadShed.js';
 import { attachWebSocketHub } from '../src/ws/hub.js';
+import { estimateClockOffset, summarizeLatencySamples } from '../scripts/loadtest.js';
+import { validateLiveBallStream } from '../scripts/verify-live.js';
+import type { BallRecord } from '../src/engine/types.js';
 
 describe('Part 2 Reliability (metrics, load shed, DB retry, idempotent migrations, structured logger)', () => {
   beforeAll(async () => {
@@ -74,10 +77,13 @@ describe('Part 2 Reliability (metrics, load shed, DB retry, idempotent migration
     await expect(runMigrations()).resolves.toBeUndefined();
   });
 
-  it('serves GET /api/metrics only to admins with connection count, broadcast latency, and LLM queue depth', async () => {
-    const metrics = new RuntimeMetrics();
-    metrics.recordBroadcastLatency(12);
-    metrics.recordBroadcastLatency(48);
+  it('serves GET /api/metrics only to admins with connection count, broadcast latency, commitToBroadcastMs, and LLM queue depth', async () => {
+    defaultMetrics.reset();
+    defaultMetrics.recordBroadcastLatency(12);
+    defaultMetrics.recordBroadcastLatency(48);
+    defaultMetrics.recordCommitToBroadcastLatency(0.45);
+    defaultMetrics.recordCommitToBroadcastLatency(1.85);
+    defaultMetrics.recordCommitToBroadcastLatency(2.4);
 
     const server = http.createServer();
     const wsHub = attachWebSocketHub(server);
@@ -112,9 +118,16 @@ describe('Part 2 Reliability (metrics, load shed, DB retry, idempotent migration
       expect(ok.body.status).toBe('ok');
       expect(typeof ok.body.wsConnections).toBe('number');
       expect(ok.body.broadcastLatencyMs).toHaveProperty('p95Ms');
+      expect(ok.body.commitToBroadcastMs).toMatchObject({
+        samples: 3,
+        p50Ms: 1.85,
+        p95Ms: 2.4,
+        maxMs: 2.4,
+      });
       expect(ok.body.llmQueueDepth).toHaveProperty('total');
       expect(ok.body.loadShed).toHaveProperty('active', false);
     } finally {
+      defaultMetrics.reset();
       loadShedder.close();
       await wsHub.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -150,5 +163,94 @@ describe('Part 2 Reliability (metrics, load shed, DB retry, idempotent migration
     } finally {
       loadShedder.close();
     }
+  });
+
+  it('estimates loadtest clock offset via round-trip halving and counts negative/clamped samples', () => {
+    const m = new RuntimeMetrics();
+    m.recordCommitToBroadcastLatency(0.5);
+    expect(m.getCommitToBroadcastLatency().maxMs).toBe(0.5);
+
+    // Server clock is +2000ms ahead of client clock; pick minimum RTT sample
+    const sync = estimateClockOffset([
+      { connectStartedMs: 1000, connectedReceivedMs: 1500, serverTimeMs: 3250 }, // RTT 500, midpoint 1250 -> +2000
+      { connectStartedMs: 2000, connectedReceivedMs: 2060, serverTimeMs: 4030 }, // RTT 60, midpoint 2030 -> +2000
+    ]);
+    expect(sync).toEqual({
+      connectedSamples: 2,
+      minHandshakeRttMs: 60,
+      medianHandshakeRttMs: 60,
+      estimatedOffsetMs: 2000,
+    });
+
+    const dist = summarizeLatencySamples([-15, -2, 8, 22, 40]);
+    expect(dist).toEqual({
+      samples: 5,
+      negativeCount: 2,
+      clampedCount: 2,
+      minRawMs: -15,
+      rawP50Ms: 8,
+      rawP95Ms: 40,
+      p50: 8,
+      p95: 40,
+      max: 40,
+    });
+  });
+
+  it('validateLiveBallStream passes valid multi-cycle streams and catches gaps, duplicates, and >6 legal balls', () => {
+    const ball = (overrides: Partial<BallRecord>): BallRecord => ({
+      seq: 1,
+      matchId: 'demo',
+      cycle: 1,
+      innings: 1,
+      over: 1,
+      deliveryInOver: 1,
+      runsOffBat: 1,
+      extrasType: 'none',
+      extrasRuns: 0,
+      isWicket: false,
+      wicketKind: null,
+      dismissedBatter: null,
+      striker: 'A',
+      nonStriker: 'B',
+      bowler: 'C',
+      scriptId: 'script-01',
+      ballKey: '1:1:1',
+      isLegalBall: true,
+      totalRunsOnBall: 1,
+      commentary: null,
+      createdAt: new Date().toISOString(),
+      ...overrides,
+    });
+
+    const clean = [
+      ball({ seq: 10, cycle: 2, innings: 1, over: 1, deliveryInOver: 1, ballKey: '1:1:1' }),
+      ball({ seq: 11, cycle: 2, innings: 1, over: 1, deliveryInOver: 2, extrasType: 'wide', extrasRuns: 1, ballKey: '1:1:2' }),
+      ball({ seq: 12, cycle: 2, innings: 1, over: 1, deliveryInOver: 3, ballKey: '1:1:3' }),
+      ball({ seq: 13, cycle: 3, innings: 1, over: 1, deliveryInOver: 1, scriptId: 'script-02', ballKey: '1:1:1' }),
+    ];
+    expect(validateLiveBallStream(clean).ok).toBe(true);
+
+    // Gap in seq
+    const gapped = [clean[0], { ...clean[1], seq: 12 }];
+    expect(validateLiveBallStream(gapped).ok).toBe(false);
+
+    // Duplicate ballKey in same cycle
+    const dupKey = [clean[0], { ...clean[1], ballKey: '1:1:1' }];
+    expect(validateLiveBallStream(dupKey).ok).toBe(false);
+
+    // > 6 legal balls in one over
+    const sevenLegal = Array.from({ length: 7 }, (_, i) =>
+      ball({ seq: i + 1, deliveryInOver: i + 1, ballKey: `1:1:${i + 1}` }),
+    );
+    const overRes = validateLiveBallStream(sevenLegal);
+    expect(overRes.ok).toBe(false);
+    expect(overRes.errors.some((e) => e.includes('exceeded 6 legal balls'))).toBe(true);
+
+    // Innings moved backward within same cycle
+    const badInnings = [
+      ball({ seq: 1, innings: 2, over: 1, deliveryInOver: 1, ballKey: '2:1:1' }),
+      ball({ seq: 2, innings: 1, over: 2, deliveryInOver: 1, ballKey: '1:2:1' }),
+    ];
+    expect(validateLiveBallStream(badInnings).ok).toBe(false);
   });
 });
