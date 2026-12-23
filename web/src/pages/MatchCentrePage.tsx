@@ -22,6 +22,11 @@ import {
   type ReactionKey,
 } from '../lib/api';
 import {
+  applyIncomingBallToCycleState,
+  createReconnectCatchUpTracker,
+  type CatchUpSummary,
+} from '../lib/catchUp';
+import {
   computeBallOverLabels,
   computeMatchInsights,
   deriveMatchScoreboard,
@@ -65,12 +70,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const [reactions, setReactions] = useState<Record<string, ReactionCounts>>({});
   const [reactionStatus, setReactionStatus] = useState<string | null>(null);
   const [flashMoment, setFlashMoment] = useState<LiveFlashMoment | null>(null);
-  const [catchUp, setCatchUp] = useState<{
-    count: number;
-    runs: number;
-    wickets: number;
-    boundaries: number;
-  } | null>(null);
+  const [catchUp, setCatchUp] = useState<CatchUpSummary | null>(null);
   const [wicketAlerts, setWicketAlerts] = useState(false);
   const [notifyStatus, setNotifyStatus] = useState<string | null>(null);
 
@@ -79,10 +79,9 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   wicketAlertsRef.current = wicketAlerts;
   const wsReadyForAlertsRef = useRef(false);
   const maxBallSeqRef = useRef(0);
+  const cycleRef = useRef(1);
   const ballsRef = useRef<BallRecord[]>([]);
   ballsRef.current = balls;
-  const disconnectBaselineSeqRef = useRef<number | null>(null);
-  const replayedDuringReconnectRef = useRef<BallRecord[]>([]);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadLeaderboard = useCallback(async () => {
@@ -144,6 +143,11 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
 
   useEffect(() => {
     let cancelled = false;
+    const catchUpTracker = createReconnectCatchUpTracker((summary) => {
+      if (!cancelled) {
+        setCatchUp(summary);
+      }
+    });
 
     async function init() {
       setLoading(true);
@@ -152,6 +156,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         const detail = await api.matchDetail(matchId);
         if (cancelled) return;
         setMatchMeta(detail.match);
+        cycleRef.current = detail.match.currentCycle;
         setCycle(detail.match.currentCycle);
         setScriptId(detail.match.currentScriptId);
         setBalls(detail.balls);
@@ -177,7 +182,9 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         }
 
         const maxLoadedSeq =
-          detail.balls.length > 0 ? detail.balls[detail.balls.length - 1].seq : 0;
+          detail.balls.length > 0
+            ? detail.balls[detail.balls.length - 1].seq
+            : detail.match.lastSeq;
         maxBallSeqRef.current = maxLoadedSeq;
 
         wsClientRef.current?.close();
@@ -187,9 +194,8 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
           onStateChange: (state) => {
             if (!cancelled) {
               setWsState(state);
-              if (state === 'reconnecting' && disconnectBaselineSeqRef.current === null) {
-                disconnectBaselineSeqRef.current = maxBallSeqRef.current;
-                replayedDuringReconnectRef.current = [];
+              if (state === 'reconnecting') {
+                catchUpTracker.markDisconnected(maxBallSeqRef.current);
               }
               if (state !== 'connected') {
                 wsReadyForAlertsRef.current = false;
@@ -200,19 +206,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
             if (cancelled) return;
             if (msg.type === 'connected') {
               wsReadyForAlertsRef.current = true;
-              if (disconnectBaselineSeqRef.current !== null) {
-                const missed = replayedDuringReconnectRef.current;
-                if (missed.length > 0) {
-                  const runs = missed.reduce((s, b) => s + b.totalRunsOnBall, 0);
-                  const wickets = missed.filter((b) => b.isWicket).length;
-                  const boundaries = missed.filter(
-                    (b) => b.runsOffBat === 4 || b.runsOffBat === 6,
-                  ).length;
-                  setCatchUp({ count: missed.length, runs, wickets, boundaries });
-                }
-                disconnectBaselineSeqRef.current = null;
-                replayedDuringReconnectRef.current = [];
-              }
+              catchUpTracker.markConnected();
               return;
             }
             if (msg.type === 'ball') {
@@ -243,13 +237,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
               if (incoming.seq > maxBallSeqRef.current) {
                 maxBallSeqRef.current = incoming.seq;
               }
-              if (
-                disconnectBaselineSeqRef.current !== null &&
-                incoming.seq > disconnectBaselineSeqRef.current &&
-                !replayedDuringReconnectRef.current.some((b) => b.seq === incoming.seq)
-              ) {
-                replayedDuringReconnectRef.current.push(incoming);
-              }
+              catchUpTracker.recordBall(incoming);
 
               if (wsReadyForAlertsRef.current) {
                 if (incoming.isWicket) {
@@ -279,28 +267,36 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 Notification.permission === 'granted'
               ) {
                 const who = incoming.dismissedBatter || incoming.striker;
-                const ballLabels = computeBallOverLabels([...ballsRef.current, incoming]);
+                const nextTransition = applyIncomingBallToCycleState(
+                  cycleRef.current,
+                  ballsRef.current,
+                  incoming,
+                );
+                const ballLabels = computeBallOverLabels(nextTransition.balls);
                 const ballLabel = ballLabels[incoming.seq] ?? `Over ${incoming.over}`;
                 new Notification(`WICKET! ${who} out`, {
                   body: `Innings ${incoming.innings} · ${ballLabel} (${incoming.bowler})`,
                 });
               }
 
-              setCycle((prevCycle) => {
-                if (incoming.cycle > prevCycle) {
-                  setScriptId(incoming.scriptId);
-                  setBalls([incoming]);
-                  setSummaries([]);
-                  setReactions({});
-                  void loadMyPredictionsRef.current();
-                  return incoming.cycle;
-                }
-                setBalls((prevBalls) => {
-                  if (prevBalls.some((b) => b.seq === incoming.seq)) return prevBalls;
-                  return [...prevBalls, incoming].sort((a, b) => a.seq - b.seq);
-                });
-                return prevCycle;
-              });
+              const transition = applyIncomingBallToCycleState(
+                cycleRef.current,
+                ballsRef.current,
+                incoming,
+              );
+              if (transition.ignored) {
+                return;
+              }
+              if (transition.cycleReset) {
+                cycleRef.current = transition.nextCycle;
+                setCycle(transition.nextCycle);
+                setScriptId(incoming.scriptId);
+                setSummaries([]);
+                setReactions({});
+                void loadMyPredictionsRef.current();
+              }
+              ballsRef.current = transition.balls;
+              setBalls(transition.balls);
             } else if (msg.type === 'reaction') {
               setReactions((prev) => ({ ...prev, [String(msg.seq)]: msg.counts }));
             } else if (msg.type === 'innings_summary') {
@@ -337,10 +333,16 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     void init();
     return () => {
       cancelled = true;
+      catchUpTracker.dispose();
       wsClientRef.current?.close();
       wsClientRef.current = null;
     };
   }, [matchId]);
+
+  const cycleBalls = useMemo(
+    () => balls.filter((b) => b.cycle === cycle),
+    [balls, cycle],
+  );
 
   const scoreboard = useMemo(() => {
     if (!matchMeta) return null;
@@ -353,14 +355,14 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         cycle,
         scriptId,
       },
-      balls,
+      cycleBalls,
     );
-  }, [matchMeta, cycle, scriptId, balls]);
+  }, [matchMeta, cycle, scriptId, cycleBalls]);
 
   const insights = useMemo(() => {
     if (!scoreboard) return null;
-    return computeMatchInsights(scoreboard, balls);
-  }, [scoreboard, balls]);
+    return computeMatchInsights(scoreboard, cycleBalls);
+  }, [scoreboard, cycleBalls]);
 
   async function handleReact(seq: number, emoji: ReactionKey) {
     setReactionStatus(null);
@@ -449,7 +451,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       <Scoreboard
         scoreboard={scoreboard}
         wsState={wsState}
-        recentBalls={balls}
+        recentBalls={cycleBalls}
         flashMoment={flashMoment}
       />
 
@@ -561,7 +563,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       >
         {(
           [
-            ['feed', `Feed (${balls.length})`],
+            ['feed', `Feed (${cycleBalls.length})`],
             ['scorecard', 'Card'],
             ['insights', 'Insights'],
             ['predict', `Ov ${scoreboard.openPrediction.over}`],
@@ -603,7 +605,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
             </p>
           )}
           <BallFeed
-            balls={balls}
+            balls={cycleBalls}
             reactions={reactions}
             canReact={Boolean(user)}
             onReact={(seq, emoji) => void handleReact(seq, emoji)}
@@ -674,7 +676,12 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
 
       {activeTab === 'ask' && (
         <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask">
-          <AskPanel matchId={matchId} user={user} onRequireLogin={onRequireLogin} />
+          <AskPanel
+            key={`${matchId}-${cycle}`}
+            matchId={matchId}
+            user={user}
+            onRequireLogin={onRequireLogin}
+          />
         </div>
       )}
     </div>

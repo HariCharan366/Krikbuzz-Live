@@ -8,6 +8,11 @@ import { seedDatabase } from '../src/db/seed.js';
 import { MatchSimulator } from '../src/engine/simulator.js';
 import { attachWebSocketHub } from '../src/ws/hub.js';
 import { buildWsUrl } from '../web/src/lib/wsClient.js';
+import {
+  applyIncomingBallToCycleState,
+  createReconnectCatchUpTracker,
+} from '../web/src/lib/catchUp.js';
+import type { BallRecord } from '../src/engine/types.js';
 
 interface BallFrame {
   type: string;
@@ -268,5 +273,62 @@ describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
     for (const seqs of seenByClient) {
       expect(seqs).toEqual([1, 2, 3, 4, 5, 6]);
     }
+  });
+
+  it('captures reconnect replay burst sent after connected frame and isolates balls by cycle', async () => {
+    const commits: Array<{ count: number; runs: number; wickets: number; boundaries: number }> = [];
+    const tracker = createReconnectCatchUpTracker(
+      (summary) => commits.push(summary),
+      { initialWindowMs: 60, burstDebounceMs: 30 },
+    );
+
+    const makeRec = (seq: number, cycle: number, runsOffBat: number, isWicket = false): BallRecord => ({
+      seq,
+      matchId: 'demo',
+      cycle,
+      innings: 1,
+      over: 1,
+      deliveryInOver: seq,
+      runsOffBat,
+      extrasType: 'none',
+      extrasRuns: 0,
+      isWicket,
+      wicketKind: isWicket ? 'bowled' : null,
+      dismissedBatter: isWicket ? 'R. Sharma' : null,
+      striker: 'R. Sharma',
+      nonStriker: 'I. Kishan',
+      bowler: 'D. Chahar',
+      scriptId: 'script-01',
+      ballKey: `1:1:${seq}`,
+      isLegalBall: true,
+      totalRunsOnBall: runsOffBat,
+      commentary: null,
+      createdAt: new Date().toISOString(),
+    });
+
+    // Simulate disconnect at seq 16, reconnect `connected` frame arriving BEFORE replay burst
+    tracker.markDisconnected(16);
+    tracker.markConnected();
+    tracker.recordBall(makeRec(16, 19, 1)); // <= baseline, ignored
+    tracker.recordBall(makeRec(17, 19, 4)); // replayed boundary
+    tracker.recordBall(makeRec(18, 19, 0, true)); // replayed wicket
+    tracker.recordBall(makeRec(18, 19, 0, true)); // dup ignored
+    tracker.recordBall(makeRec(19, 19, 6)); // replayed six
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(commits).toEqual([{ count: 3, runs: 10, wickets: 1, boundaries: 2 }]);
+
+    // Cycle transition never mixes prior cycle balls or rolls backward
+    const initial = [makeRec(17, 19, 4)];
+    const staleIgnored = applyIncomingBallToCycleState(19, initial, makeRec(15, 18, 1));
+    expect(staleIgnored.ignored).toBe(true);
+    expect(staleIgnored.balls).toHaveLength(1);
+
+    const rolled = applyIncomingBallToCycleState(19, initial, makeRec(20, 20, 6));
+    expect(rolled.cycleReset).toBe(true);
+    expect(rolled.nextCycle).toBe(20);
+    expect(rolled.balls.map((b) => b.seq)).toEqual([20]);
+
+    tracker.dispose();
   });
 });

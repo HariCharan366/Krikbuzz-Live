@@ -35,23 +35,49 @@ export function buildWsUrl(baseOrigin: string, matchId: string, lastSeq: number)
 export function createMatchWsClient(options: MatchWsClientOptions) {
   let lastSeq = Math.max(0, options.initialLastSeq ?? 0);
   let attempt = 0;
+  let hasConnectedOnce = false;
   let closed = false;
   let ws: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
+  function clearReconnectTimer() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function closeSocketSilently(socket: WebSocket | null) {
+    if (!socket) return;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+      // Ignore already-closed sockets
+    }
+  }
+
   function connect() {
     if (closed) return;
-    options.onStateChange(attempt === 0 ? 'connecting' : 'reconnecting');
+    clearReconnectTimer();
+    options.onStateChange(hasConnectedOnce || attempt > 0 ? 'reconnecting' : 'connecting');
 
     const url = buildWsUrl(window.location.origin, options.matchId, lastSeq);
-    ws = new WebSocket(url);
+    const socket = new WebSocket(url);
+    ws = socket;
 
-    ws.onopen = () => {
+    socket.onopen = () => {
+      if (closed || ws !== socket) return;
       attempt = 0;
+      hasConnectedOnce = true;
       options.onStateChange('connected');
     };
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (closed || ws !== socket) return;
       try {
         const parsed = JSON.parse(String(event.data)) as WsServerMessage;
         if (parsed.type === 'ball' && typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
@@ -63,18 +89,42 @@ export function createMatchWsClient(options: MatchWsClientOptions) {
       }
     };
 
-    ws.onerror = () => {
+    socket.onerror = () => {
+      if (closed || ws !== socket) return;
       options.onStateChange('error');
     };
 
-    ws.onclose = () => {
-      if (closed) return;
+    socket.onclose = () => {
+      if (closed || ws !== socket) return;
+      ws = null;
       options.onStateChange('reconnecting');
       const baseDelay = Math.min(15_000, 500 * 2 ** attempt);
       const jitter = Math.floor(Math.random() * 400);
       attempt += 1;
       reconnectTimer = setTimeout(connect, baseDelay + jitter);
     };
+  }
+
+  function handleOnline() {
+    if (closed) return;
+    if (ws && ws.readyState === WebSocket.OPEN) return;
+    closeSocketSilently(ws);
+    ws = null;
+    attempt = 0;
+    connect();
+  }
+
+  function handleOffline() {
+    if (closed) return;
+    clearReconnectTimer();
+    closeSocketSilently(ws);
+    ws = null;
+    options.onStateChange('reconnecting');
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
   }
 
   connect();
@@ -86,8 +136,13 @@ export function createMatchWsClient(options: MatchWsClientOptions) {
     getLastSeq: () => lastSeq,
     close: () => {
       closed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      ws?.close();
+      clearReconnectTimer();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+      }
+      closeSocketSilently(ws);
+      ws = null;
     },
   };
 }
