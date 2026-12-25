@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { getPool } from '../db/pool.js';
 import { requireAuth, requireRole, signToken, type AuthUser } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
-import { loginRateLimiter } from '../middleware/rateLimit.js';
+import { createLoginRateLimiter, loginRateLimiter } from '../middleware/rateLimit.js';
+import type { DistributedRateStore } from '../ws/pubsub.js';
 
 const BCRYPT_ROUNDS = 10;
 
@@ -19,9 +20,11 @@ const loginSchema = z.object({
   password: z.string().min(1, 'Password is required').max(128),
 });
 
-export const authRouter = Router();
+export function createAuthRouter(options?: { rateStore?: DistributedRateStore }) {
+  const router = Router();
+  const limiter = options?.rateStore ? createLoginRateLimiter(options.rateStore) : loginRateLimiter;
 
-authRouter.post('/auth/signup', async (req, res) => {
+router.post('/auth/signup', async (req, res) => {
   const input = signupSchema.parse(req.body);
   const email = input.email.toLowerCase();
   const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
@@ -47,7 +50,7 @@ authRouter.post('/auth/signup', async (req, res) => {
   }
 });
 
-authRouter.post('/auth/login', loginRateLimiter.middleware, async (req, res) => {
+router.post('/auth/login', limiter.middleware, async (req, res) => {
   const input = loginSchema.parse(req.body);
   const email = input.email.toLowerCase();
 
@@ -79,10 +82,15 @@ authRouter.post('/auth/login', loginRateLimiter.middleware, async (req, res) => 
   res.status(200).json({ token, user });
 });
 
-authRouter.get('/auth/me', requireAuth, (req, res) => {
+router.get('/auth/me', requireAuth, (req, res) => {
   res.status(200).json({ user: req.user });
 });
 
-authRouter.get('/auth/admin-check', requireAuth, requireRole('admin'), (req, res) => {
+router.get('/auth/admin-check', requireAuth, requireRole('admin'), (req, res) => {
   res.status(200).json({ status: 'ok', user: req.user });
 });
+
+  return router;
+}
+
+export const authRouter = createAuthRouter();

@@ -4,7 +4,9 @@ import { getPool } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
+import { parseMatchIdParam } from '../middleware/validate.js';
 import type { WebSocketHub } from '../ws/hub.js';
+import type { DistributedRateStore } from '../ws/pubsub.js';
 
 export type ReactionKey = 'fire' | 'clap' | 'shock' | 'six';
 
@@ -24,12 +26,17 @@ const reactionBodySchema = z.object({
   emoji: z.string().trim().min(1).max(16),
 });
 
-export const reactionRateLimiter = createRateLimiter({
-  windowMs: 10_000,
-  max: 15,
-  keyFn: (req) => `react:${req.user?.id ?? req.ip ?? 'anon'}`,
-  message: 'Reaction rate limit exceeded (max 15 reactions per 10 seconds)',
-});
+export function createReactionRateLimiter(store?: DistributedRateStore) {
+  return createRateLimiter({
+    windowMs: 10_000,
+    max: 15,
+    keyFn: (req) => `react:${req.user?.id ?? req.ip ?? 'anon'}`,
+    message: 'Reaction rate limit exceeded (max 15 reactions per 10 seconds)',
+    store,
+  });
+}
+
+export const reactionRateLimiter = createReactionRateLimiter();
 
 export interface ReactionCounts {
   fire: number;
@@ -60,12 +67,18 @@ async function fetchCountsForSeq(matchId: string, seq: number): Promise<Reaction
   return counts;
 }
 
-export function createReactionsRouter(options?: { wsHub?: WebSocketHub }): Router {
+export function createReactionsRouter(options?: {
+  wsHub?: WebSocketHub;
+  rateStore?: DistributedRateStore;
+}): Router {
   const router = Router();
+  const limiter = options?.rateStore
+    ? createReactionRateLimiter(options.rateStore)
+    : reactionRateLimiter;
 
   router.get('/matches/:id/reactions', async (req, res, next) => {
     try {
-      const matchId = String(req.params.id);
+      const matchId = parseMatchIdParam(String(req.params.id));
       const pool = getPool();
       const exists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [matchId]);
       if (exists.rowCount === 0) {
@@ -97,10 +110,10 @@ export function createReactionsRouter(options?: { wsHub?: WebSocketHub }): Route
   router.post(
     '/matches/:id/reactions',
     requireAuth,
-    reactionRateLimiter.middleware,
+    limiter.middleware,
     async (req, res, next) => {
       try {
-        const matchId = String(req.params.id);
+        const matchId = parseMatchIdParam(String(req.params.id));
         const body = reactionBodySchema.parse(req.body);
         const reactionKey = EMOJI_ALIASES[body.emoji.toLowerCase()] ?? EMOJI_ALIASES[body.emoji];
         if (!reactionKey) {

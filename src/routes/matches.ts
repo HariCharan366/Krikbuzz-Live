@@ -12,6 +12,7 @@ import {
 } from '../engine/simulator.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
+import { parseMatchIdParam } from '../middleware/validate.js';
 
 const sinceQuerySchema = z.object({
   since: z.coerce.number().int().min(0).default(0),
@@ -77,9 +78,10 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
   });
 
   router.get('/matches/:id', async (req, res) => {
-    const loaded = await loadCurrentCycleScoreboard(req.params.id);
+    const matchId = parseMatchIdParam(String(req.params.id));
+    const loaded = await loadCurrentCycleScoreboard(matchId);
     if (!loaded) {
-      throw new AppError(404, `Match "${req.params.id}" not found`);
+      throw new AppError(404, `Match "${matchId}" not found`);
     }
 
     res.status(200).json({
@@ -99,14 +101,19 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
   });
 
   router.get('/matches/:id/balls', async (req, res) => {
+    const matchId = parseMatchIdParam(String(req.params.id));
     const { since } = sinceQuerySchema.parse(req.query);
     const pool = getPool();
 
-    const exists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [req.params.id]);
-    if (exists.rowCount === 0) {
-      throw new AppError(404, `Match "${req.params.id}" not found`);
+    const matchRes = await pool.query<{ last_seq: number }>(
+      'SELECT last_seq FROM matches WHERE id = $1',
+      [matchId],
+    );
+    if (matchRes.rowCount === 0) {
+      throw new AppError(404, `Match "${matchId}" not found`);
     }
 
+    const latestSeq = Number(matchRes.rows[0].last_seq);
     const ballsRes = await pool.query<DbBallRow>(
       `SELECT seq, match_id, cycle, innings, over_num, delivery_in_over,
               runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
@@ -115,11 +122,41 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
        FROM balls
        WHERE match_id = $1 AND seq > $2
        ORDER BY seq ASC`,
-      [req.params.id, since],
+      [matchId, since],
     );
 
+    const balls = ballsRes.rows.map(mapBallRow);
+    let replayGap: {
+      requestedSince: number;
+      expectedNextSeq: number;
+      firstAvailableSeq: number | null;
+      latestSeq: number;
+      missingCount: number;
+    } | null = null;
+
+    if (since > 0) {
+      if (balls.length > 0 && balls[0].seq > since + 1) {
+        replayGap = {
+          requestedSince: since,
+          expectedNextSeq: since + 1,
+          firstAvailableSeq: balls[0].seq,
+          latestSeq,
+          missingCount: balls[0].seq - (since + 1),
+        };
+      } else if (balls.length === 0 && latestSeq > since) {
+        replayGap = {
+          requestedSince: since,
+          expectedNextSeq: since + 1,
+          firstAvailableSeq: null,
+          latestSeq,
+          missingCount: latestSeq - since,
+        };
+      }
+    }
+
     res.status(200).json({
-      balls: ballsRes.rows.map(mapBallRow),
+      balls,
+      replayGap,
     });
   });
 
@@ -128,7 +165,7 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
     requireAuth,
     requireRole('admin'),
     async (req, res) => {
-      const matchId = String(req.params.id);
+      const matchId = parseMatchIdParam(String(req.params.id));
       const body = simulateBodySchema.parse(req.body ?? {});
       const result = await simulator.stepMatch(matchId, body.count, body.action);
       res.status(200).json(result);

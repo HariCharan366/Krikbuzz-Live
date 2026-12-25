@@ -6,8 +6,9 @@ import { config } from './config.js';
 import { defaultSimulator, type MatchSimulator } from './engine/simulator.js';
 import { errorHandler } from './middleware/error.js';
 import type { LoadShedder } from './middleware/loadShed.js';
+import { isOriginAllowed } from './middleware/origin.js';
 import { createAskRouter } from './routes/ask.js';
-import { authRouter } from './routes/auth.js';
+import { createAuthRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
 import { healthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
@@ -16,12 +17,14 @@ import { predictionsRouter } from './routes/predictions.js';
 import { createReactionsRouter } from './routes/reactions.js';
 import { createSummaryRouter } from './routes/summary.js';
 import type { WebSocketHub } from './ws/hub.js';
+import type { DistributedRateStore } from './ws/pubsub.js';
 
 export interface CreateAppOptions {
   simulator?: MatchSimulator;
   wsHub?: WebSocketHub;
   llm?: LlmClient;
   loadShedder?: LoadShedder;
+  rateStore?: DistributedRateStore;
 }
 
 export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions = defaultSimulator) {
@@ -43,27 +46,7 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
     const origin = req.headers.origin;
     if (origin) {
       res.setHeader('Vary', 'Origin');
-      let allowed = false;
-      if (config.corsOrigins.includes('*') || config.corsOrigins.includes(origin)) {
-        allowed = true;
-      } else {
-        try {
-          const parsed = new URL(origin);
-          const reqHost = req.get('host');
-          if (
-            (reqHost && parsed.host === reqHost) ||
-            origin === 'https://krikbuzz-live-yaj1.onrender.com' ||
-            (config.nodeEnv !== 'production' &&
-              (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
-          ) {
-            allowed = true;
-          }
-        } catch {
-          allowed = false;
-        }
-      }
-
-      if (allowed) {
+      if (isOriginAllowed(origin, req.get('host'))) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -80,7 +63,7 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
   app.use(express.json({ limit: '100kb' }));
 
   app.use('/api', healthRouter);
-  app.use('/api', authRouter);
+  app.use('/api', createAuthRouter({ rateStore: options.rateStore }));
   app.use('/api', createMatchesRouter(simulator));
   app.use('/api', predictionsRouter);
   app.use(
@@ -100,10 +83,10 @@ export function createApp(optionsOrSimulator: MatchSimulator | CreateAppOptions 
     app.post('/api/matches/:id/reactions', options.loadShedder.protectLiveFeedMiddleware);
   }
 
-  app.use('/api', createChatRouter({ wsHub: options.wsHub, llm: options.llm }));
+  app.use('/api', createChatRouter({ wsHub: options.wsHub, llm: options.llm, rateStore: options.rateStore }));
   app.use('/api', createAskRouter({ llm: options.llm }));
   app.use('/api', createSummaryRouter({ llm: options.llm }));
-  app.use('/api', createReactionsRouter({ wsHub: options.wsHub }));
+  app.use('/api', createReactionsRouter({ wsHub: options.wsHub, rateStore: options.rateStore }));
 
   // Ensure unknown API routes always return JSON 404 instead of SPA HTML
   app.use('/api', (_req, res) => {

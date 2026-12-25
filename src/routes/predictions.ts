@@ -7,6 +7,7 @@ import {
   placePrediction,
 } from '../engine/predictions.js';
 import { requireAuth } from '../middleware/auth.js';
+import { parseMatchIdParam } from '../middleware/validate.js';
 
 const createPredictionSchema = z.object({
   innings: z.union([z.literal(1), z.literal(2)]),
@@ -17,7 +18,7 @@ const createPredictionSchema = z.object({
 export const predictionsRouter = Router();
 
 predictionsRouter.post('/matches/:id/predictions', requireAuth, async (req, res) => {
-  const matchId = String(req.params.id);
+  const matchId = parseMatchIdParam(String(req.params.id));
   const body = createPredictionSchema.parse(req.body);
   const prediction = await placePrediction({
     userId: req.user!.id,
@@ -31,13 +32,13 @@ predictionsRouter.post('/matches/:id/predictions', requireAuth, async (req, res)
 });
 
 predictionsRouter.get('/matches/:id/predictions', requireAuth, async (req, res) => {
-  const matchId = String(req.params.id);
+  const matchId = parseMatchIdParam(String(req.params.id));
   const data = await getUserMatchPredictions(matchId, req.user!.id);
   res.status(200).json(data);
 });
 
 predictionsRouter.get('/matches/:id/leaderboard', async (req, res) => {
-  const matchId = String(req.params.id);
+  const matchId = parseMatchIdParam(String(req.params.id));
   const [leaderboard, fanOfTheOver] = await Promise.all([
     getMatchLeaderboard(matchId),
     getFanOfTheOver(matchId),

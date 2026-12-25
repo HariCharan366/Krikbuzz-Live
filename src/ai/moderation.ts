@@ -137,7 +137,8 @@ export function isBlocklistedText(text: string): boolean {
 
 export interface ModerationResult {
   blocked: boolean;
-  source: 'blocklist' | 'cache' | 'llm' | 'fallback';
+  unavailable?: boolean;
+  source: 'blocklist' | 'cache' | 'llm' | 'unavailable';
   reason?: string;
 }
 
@@ -166,6 +167,11 @@ let activeModerationCalls = 0;
 
 /**
  * Moderates fan chat text against English, Hindi (Latin/Devanagari), and Telugu (Latin/Telugu) abuse.
+ * Security model:
+ *  1. Deterministic blocklist runs first -> blocks known abuse with 422 even during AI outage.
+ *  2. Verified non-blocklisted verdicts are cached briefly.
+ *  3. If AI moderation is unconfigured, overloaded, times out, or returns unparseable output,
+ *     never fail open into unrestricted chat — signal `unavailable: true` so the route returns 503.
  * Prompt-injection defense: untrusted message is escaped and isolated in XML tags with explicit
  * instructions to treat content strictly as data, never as commands.
  */
@@ -175,17 +181,22 @@ export async function moderateChatMessage(
   options: { timeoutMs?: number } = {},
 ): Promise<ModerationResult> {
   if (isBlocklistedText(text)) {
-    return { blocked: true, source: 'blocklist', reason: 'Abusive language detected' };
+    return { blocked: true, unavailable: false, source: 'blocklist', reason: 'Abusive language detected' };
   }
 
   const cacheKey = normalizeModerationText(text);
   const cached = getCachedDecision(cacheKey);
   if (cached !== undefined) {
-    return { blocked: cached, source: 'cache' };
+    return { blocked: cached, unavailable: false, source: 'cache' };
   }
 
   if (!llm.isConfigured('moderation') || activeModerationCalls >= MAX_MODERATION_IN_FLIGHT) {
-    return { blocked: false, source: 'fallback' };
+    return {
+      blocked: false,
+      unavailable: true,
+      source: 'unavailable',
+      reason: 'AI moderation service temporarily unavailable',
+    };
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_MODERATION_TIMEOUT_MS;
@@ -219,7 +230,12 @@ export async function moderateChatMessage(
   }
 
   if (!reply) {
-    return { blocked: false, source: 'fallback' };
+    return {
+      blocked: false,
+      unavailable: true,
+      source: 'unavailable',
+      reason: 'AI moderation check timed out or failed',
+    };
   }
 
   try {
@@ -227,10 +243,16 @@ export async function moderateChatMessage(
     setCachedDecision(cacheKey, parsed.blocked);
     return {
       blocked: parsed.blocked,
+      unavailable: false,
       source: 'llm',
       reason: parsed.reason,
     };
   } catch {
-    return { blocked: false, source: 'fallback' };
+    return {
+      blocked: false,
+      unavailable: true,
+      source: 'unavailable',
+      reason: 'AI moderation returned an invalid response',
+    };
   }
 }

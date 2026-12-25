@@ -66,6 +66,7 @@ async function main(): Promise<void> {
     wsHub,
     llm: defaultLlmClient,
     loadShedder,
+    rateStore: broadcastBus,
   });
   server.on('request', app);
 

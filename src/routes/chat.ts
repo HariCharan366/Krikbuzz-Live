@@ -6,18 +6,25 @@ import { getPool } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
+import { parseMatchIdParam } from '../middleware/validate.js';
 import type { WebSocketHub } from '../ws/hub.js';
+import type { DistributedRateStore } from '../ws/pubsub.js';
 
 const chatBodySchema = z.object({
   text: z.string().trim().min(1, 'Message text cannot be empty').max(400, 'Message too long'),
 });
 
-export const chatRateLimiter = createRateLimiter({
-  windowMs: 10_000,
-  max: 5,
-  keyFn: (req) => `chat:${req.user?.id ?? req.ip ?? 'anon'}`,
-  message: 'Chat rate limit exceeded (max 5 messages per 10 seconds)',
-});
+export function createChatRateLimiter(store?: DistributedRateStore) {
+  return createRateLimiter({
+    windowMs: 10_000,
+    max: 5,
+    keyFn: (req) => `chat:${req.user?.id ?? req.ip ?? 'anon'}`,
+    message: 'Chat rate limit exceeded (max 5 messages per 10 seconds)',
+    store,
+  });
+}
+
+export const chatRateLimiter = createChatRateLimiter();
 
 interface DbChatRow {
   id: number;
@@ -48,12 +55,19 @@ function mapChatRow(row: DbChatRow): ChatMessageRecord {
   };
 }
 
-export function createChatRouter(options?: { wsHub?: WebSocketHub; llm?: LlmClient }) {
+export function createChatRouter(options?: {
+  wsHub?: WebSocketHub;
+  llm?: LlmClient;
+  rateStore?: DistributedRateStore;
+}) {
   const router = Router();
   const llm = options?.llm ?? defaultLlmClient;
+  const rateLimiter = options?.rateStore
+    ? createChatRateLimiter(options.rateStore)
+    : chatRateLimiter;
 
   router.get('/matches/:id/chat', async (req, res) => {
-    const matchId = String(req.params.id);
+    const matchId = parseMatchIdParam(String(req.params.id));
     const pool = getPool();
 
     const exists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [matchId]);
@@ -78,9 +92,9 @@ export function createChatRouter(options?: { wsHub?: WebSocketHub; llm?: LlmClie
   router.post(
     '/matches/:id/chat',
     requireAuth,
-    chatRateLimiter.middleware,
+    rateLimiter.middleware,
     async (req, res) => {
-      const matchId = String(req.params.id);
+      const matchId = parseMatchIdParam(String(req.params.id));
       const body = chatBodySchema.parse(req.body);
 
       const pool = getPool();
@@ -92,6 +106,10 @@ export function createChatRouter(options?: { wsHub?: WebSocketHub; llm?: LlmClie
       const mod = await moderateChatMessage(body.text, llm);
       if (mod.blocked) {
         throw new AppError(422, 'Message blocked by moderation policy');
+      }
+      if (mod.unavailable) {
+        res.setHeader('Retry-After', '5');
+        throw new AppError(503, 'Chat moderation temporarily unavailable; please retry shortly');
       }
 
       const inserted = await pool.query<DbChatRow>(

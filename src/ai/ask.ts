@@ -305,6 +305,19 @@ export function pickQueryDeterministically(question: string, sb: MatchScoreboard
     return { query: 'unsupported' };
   }
 
+  if (/\b(?:previous|last)\s+over\b/.test(q)) {
+    const activeInn =
+      innings === 1 ? sb.innings1 : innings === 2 ? sb.innings2 : pickInnings(sb);
+    const list = activeInn?.oversList ?? [];
+    const completed = list.filter((o) => o.isComplete);
+    const targetOver =
+      completed.length > 0 ? completed[completed.length - 1] : list[list.length - 1];
+    if (targetOver && activeInn) {
+      return { query: 'get_over_summary', over: targetOver.over, innings: activeInn.innings };
+    }
+    return { query: 'get_over_summary', over: 1, innings };
+  }
+
   if (/required\s*(?:run\s*)?rate|rrr|runs\s*needed|how\s*many\s*(?:more\s*)?runs|target/.test(q)) {
     return { query: 'get_required_rate' };
   }
@@ -327,7 +340,11 @@ export function pickQueryDeterministically(question: string, sb: MatchScoreboard
     }
   }
 
-  if (/\bscore\b|\bscoreboard\b|\bwickets\b|\bovers\b|\bhow\s+is\s+the\s+match/.test(q)) {
+  if (
+    /\bscore\b|\bscoreboard\b|\bwickets\b|\bwicket\b|\bovers\b|\bhow\s+many\s+wickets|\bhow\s+is\s+the\s+match/.test(
+      q,
+    )
+  ) {
     return { query: 'get_score', innings };
   }
 
@@ -395,6 +412,15 @@ export async function answerMatchQuestion(
         ...Object.keys(scoreboard.innings2?.batters ?? {}),
       ]),
     );
+    const activeInn =
+      scoreboard.currentInnings === 2 && scoreboard.innings2
+        ? scoreboard.innings2
+        : scoreboard.innings1;
+    const completedOvers = activeInn.oversList.filter((o) => o.isComplete);
+    const prevOverNum =
+      completedOvers.length > 0
+        ? completedOvers[completedOvers.length - 1].over
+        : activeInn.oversList[activeInn.oversList.length - 1]?.over ?? 1;
 
     const escapedQ = question.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     const pickerReply = await llm.complete({
@@ -415,7 +441,7 @@ export async function answerMatchQuestion(
         '{"query":"get_run_rate","innings":1|2?}',
         '{"query":"get_required_rate"}',
         '{"query":"unsupported"}',
-        `Known batters in this match: ${batterNames.join(', ') || 'none yet'}.`,
+        `Current innings: ${scoreboard.currentInnings}. Previous/last over: ${prevOverNum}. Known batters in this match: ${batterNames.join(', ') || 'none yet'}.`,
       ].join(' '),
       userPrompt: `<user_question>${escapedQ}</user_question>`,
     });
