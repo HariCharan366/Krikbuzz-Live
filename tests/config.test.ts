@@ -49,5 +49,11 @@ describe('config — strict secret and password validation', () => {
     const cfg = loadConfig(validProdEnv);
     expect(cfg.nodeEnv).toBe('production');
     expect(cfg.jwtSecret).toBe(validProdEnv.JWT_SECRET);
+    expect(cfg.ai.moderationTimeoutMs).toBe(4000);
+  });
+
+  it('supports configurable MODERATION_TIMEOUT_MS within bounded limits', () => {
+    const custom = loadConfig({ NODE_ENV: 'development', MODERATION_TIMEOUT_MS: '5200' });
+    expect(custom.ai.moderationTimeoutMs).toBe(5200);
   });
 });

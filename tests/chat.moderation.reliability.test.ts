@@ -245,29 +245,34 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
     expect(rows.rows[0].cnt).toBe(0);
   });
 
-  it('4: allocates fresh timeout to fallback when primary times out AND fails closed when both time out', async () => {
-    // Groq hangs beyond 2,400ms default per-provider budget; Gemini responds fast in 20ms.
-    // Proves outer ceiling does NOT abort Gemini after primary timeout!
+  it('4: allocates fresh MODERATION_TIMEOUT_MS to fallback when primary times out AND cancels socket via AbortSignal', async () => {
+    let observedGroqSignal: AbortSignal | undefined;
     const hangingGroq: GroqLike = {
       chat: {
         completions: {
-          create: () =>
-            new Promise((resolve) =>
+          create: (_args, opts) => {
+            observedGroqSignal = opts?.signal ?? undefined;
+            return new Promise((resolve) =>
               setTimeout(() => resolve({ choices: [{ message: { content: '{"blocked":false}' } }] }), 4_000),
-            ),
+            );
+          },
         },
       },
     };
     const fastGemini: GeminiLike = {
       models: {
         generateContent: async () => {
-          await new Promise((r) => setTimeout(r, 20));
+          await new Promise((r) => setTimeout(r, 15));
           return { text: '{"blocked":false,"reason":"ok"}' };
         },
       },
     };
 
-    const llmRecover = createLlmClient({ groqClient: hangingGroq, geminiClient: fastGemini });
+    const llmRecover = createLlmClient({
+      groqClient: hangingGroq,
+      geminiClient: fastGemini,
+      moderationTimeoutMs: 500,
+    });
     const appRecover = createApp({ llm: llmRecover });
 
     const res = await request(appRecover)
@@ -275,6 +280,8 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'Awesome fielding at backward point!' });
     expect(res.status).toBe(201);
+    expect(observedGroqSignal).toBeDefined();
+    expect(observedGroqSignal?.aborted).toBe(true);
     expect(llmRecover.getProviderStats?.().groq.timeouts).toBe(1);
     expect(llmRecover.getProviderStats?.().gemini.successes).toBe(1);
 
@@ -291,6 +298,166 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
     expect(out.unavailable).toBe(true);
     expect(out.blocked).toBe(false);
     expect(out.source).toBe('unavailable');
+  });
+
+  it('3b, 4b: handles exact Groq RPD exhaustion + Gemini timeout temporary cooldown & automatic recovery', async () => {
+    let clock = 2_000_000;
+    let groqCalls = 0;
+    let geminiCalls = 0;
+    let geminiShouldTimeout = true;
+    let observedGeminiSignal: AbortSignal | undefined;
+
+    // 1) Groq hits exact Render log error: "Rate limit reached for model openai/gpt-oss-20b. RPD limit reached."
+    // 2) Gemini times out once -> immediate failure (not permanently disabled); 2nd timeout enters temporary 15s cooldown -> auto recovers!
+    const llm = createLlmClient({
+      now: () => clock,
+      moderationTimeoutMs: 500,
+      groqClient: {
+        chat: {
+          completions: {
+            create: async () => {
+              groqCalls += 1;
+              throw Object.assign(
+                new Error('Rate limit reached for model openai/gpt-oss-20b. RPD limit reached.'),
+                { status: 429 },
+              );
+            },
+          },
+        },
+      },
+      geminiClient: {
+        models: {
+          generateContent: async (args) => {
+            geminiCalls += 1;
+            observedGeminiSignal = args.config?.abortSignal;
+            if (geminiShouldTimeout) {
+              await new Promise((r) => setTimeout(r, 800));
+            }
+            return { text: '{"blocked":false,"reason":"gemini healthy"}' };
+          },
+        },
+      },
+    });
+
+    // Call 1: Groq hits RPD -> skipped on future calls for 900s; Gemini hits 1st timeout (no cooldown yet)
+    const first = await moderateChatMessage('First msg', llm, { timeoutMs: 60 });
+    expect(first.unavailable).toBe(true);
+    expect(groqCalls).toBe(1);
+    expect(geminiCalls).toBe(1);
+    expect(observedGeminiSignal?.aborted).toBe(true);
+    expect(llm.getProviderStats?.().groq.cooldownReason).toBe('rpd');
+    expect(llm.getProviderStats?.().groq.cooldownRemainingMs).toBeGreaterThan(800_000);
+    expect(llm.getProviderStats?.().gemini.inCooldown).toBe(false); // 1st timeout doesn't disable Gemini!
+
+    // Call 2: Groq skipped cleanly (0 redundant calls); Gemini hits 2nd consecutive timeout -> enters temporary 15s cooldown
+    const second = await moderateChatMessage('Second msg', llm, { timeoutMs: 60 });
+    expect(second.unavailable).toBe(true);
+    expect(groqCalls).toBe(1);
+    expect(geminiCalls).toBe(2);
+    expect(llm.getProviderStats?.().gemini.inCooldown).toBe(true);
+    expect(llm.getProviderStats?.().gemini.cooldownReason).toBe('timeout');
+
+    // Advance clock 16s past Gemini's temporary 15s timeout cooldown -> recovers automatically!
+    clock += 16_000;
+    geminiShouldTimeout = false;
+    const recovered = await moderateChatMessage('Recovered Gemini msg', llm, { timeoutMs: 60 });
+    expect(recovered.provider).toBe('gemini');
+    expect(recovered.blocked).toBe(false);
+    expect(geminiCalls).toBe(3);
+    expect(llm.getProviderStats?.().gemini.inCooldown).toBe(false);
+    expect(llm.getProviderStats?.().gemini.cooldownReason).toBeNull();
+  });
+
+  it('4c, 6, 7: fails over immediately on invalid Gemini API key, invalid Groq API key, or Gemini timeout when Groq available', async () => {
+    // Invalid Gemini API key (e.g. HTTP 400 API_KEY_INVALID) -> 0 retries, config cooldown, healthy Groq succeeds!
+    let geminiCalls = 0;
+    let groqCalls = 0;
+    const invalidGeminiLlm = createLlmClient({
+      geminiClient: {
+        models: {
+          generateContent: async () => {
+            geminiCalls += 1;
+            throw Object.assign(new Error('API key not valid. API_KEY_INVALID'), { status: 400 });
+          },
+        },
+      },
+      groqClient: {
+        chat: {
+          completions: {
+            create: async () => {
+              groqCalls += 1;
+              return { choices: [{ message: { content: '{"blocked":false}' } }] };
+            },
+          },
+        },
+      },
+      groqRpm: 1, // soft-balance sends Gemini first when possible, OR test explicit primary order via pending interactive call
+    });
+
+    // Trigger soft-balance toward Gemini by sending 3 msgs through Groq, then 4th picks Gemini first
+    for (let i = 1; i <= 4; i += 1) {
+      const res = await moderateChatMessage(`Valid shot ${i}`, invalidGeminiLlm);
+      expect(res.blocked).toBe(false);
+      expect(res.provider).toBe('groq');
+    }
+    expect(geminiCalls).toBe(1);
+    expect(invalidGeminiLlm.getProviderStats?.().gemini.cooldownReason).toBe('config');
+
+    // Invalid Groq API key (401) -> 0 retries, config cooldown, healthy Gemini succeeds!
+    let badGroqCalls = 0;
+    const invalidGroqLlm = createLlmClient({
+      groqClient: {
+        chat: {
+          completions: {
+            create: async () => {
+              badGroqCalls += 1;
+              throw Object.assign(new Error('Invalid API Key'), { status: 401 });
+            },
+          },
+        },
+      },
+      geminiClient: {
+        models: {
+          generateContent: async () => ({ text: '{"blocked":false}' }),
+        },
+      },
+    });
+    const okViaGemini = await moderateChatMessage('Great boundary!', invalidGroqLlm);
+    expect(okViaGemini.provider).toBe('gemini');
+    expect(okViaGemini.blocked).toBe(false);
+    expect(badGroqCalls).toBe(1);
+    expect(invalidGroqLlm.getProviderStats?.().groq.cooldownReason).toBe('config');
+
+    // Gemini timeout when Groq IS healthy & available -> Gemini aborts & Groq handles seamlessly
+    let geminiTimedOutSignal: AbortSignal | undefined;
+    const timeoutGeminiGroqOk = createLlmClient({
+      moderationTimeoutMs: 60,
+      groqRpm: 1,
+      geminiClient: {
+        models: {
+          generateContent: async (args) => {
+            geminiTimedOutSignal = args.config?.abortSignal;
+            await new Promise((r) => setTimeout(r, 750));
+            return { text: '{"blocked":false}' };
+          },
+        },
+      },
+      groqClient: {
+        chat: {
+          completions: {
+            create: async () => ({ choices: [{ message: { content: '{"blocked":false}' } }] }),
+          },
+        },
+      },
+    });
+    // Force Gemini first via soft-balance (3 calls on Groq, 4th picks Gemini -> Gemini times out -> Groq handles fallback!)
+    for (let i = 1; i <= 4; i += 1) {
+      const r = await moderateChatMessage(`Timing test ${i}`, timeoutGeminiGroqOk);
+      expect(r.blocked).toBe(false);
+      expect(r.provider).toBe('groq');
+    }
+    expect(geminiTimedOutSignal?.aborted).toBe(true);
+    expect(timeoutGeminiGroqOk.getProviderStats?.().gemini.timeouts).toBe(1);
   });
 
   it('5: automatically recovers provider after cooldown expires without manual restart', async () => {
