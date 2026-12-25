@@ -57,9 +57,17 @@
 
 ## Fresh Post-Fix Verification Command Output Summary
 
-- `npm run typecheck && npm run build && npm test`:
-  - **`15` test files passed (`15/15`), `58` tests passed (`58/58`)**, `0` failures, `0` skipped.
-- **50-Client Local Load Test (`npx tsx scripts/loadtest.ts http://127.0.0.1:3097 --clients=50 --duration=12`):**
-  - `clientsConnected`: `50 / 50`, `liveBallsObserved`: `5` (`seq 247..251`), `missingDeliveries`: `0`, `duplicateDeliveries`: `0`, `seqGaps`: `0`, `persistToReceiveMs`: `{ p50: 0, p95: 44, max: 44 }`, `fanoutSpreadMs`: `{ p50: 1, p95: 1, max: 1 }`.
-- **Chrome Headless Lighthouse (`13.9.1`, Mobile `360x800`):**
-  - `accessibility`: `100`, `bestPractices`: `100`, `LIGHTHOUSE_ISSUES: []`.
+- Initial Part 1 Audit: `15/15` test files passed (`58` tests), `50/50` WS loadtest (`p95=44 ms`), Lighthouse `Accessibility 100 / Best Practices 100`.
+
+---
+
+## Part 3: Full Security, Realtime, Moderation & Redis Hardening Audit
+
+| Area | Finding Audited | Fix Implemented | Proving Test / Status |
+| :--- | :--- | :--- | :--- |
+| **Exposed Credentials** | Commit `59ac0a4` pushed plain-text admin/fan test passwords into public `README.md` | Stripped plain-text passwords from `README.md`; restored `SEED_ADMIN_PASSWORD` / `SEED_FAN_PASSWORD` docs and added explicit production credential rotation instructions | `VERIFIED` (working tree & doc scan clean; Render credential rotation documented for manual action) |
+| **Fail-Open Moderation (`src/ai/moderation.ts`)** | `moderateChatMessage()` previously returned `{ blocked: false, source: 'fallback' }` when LLM was unconfigured, timed out, overloaded, or returned invalid JSON | Converted to **fail-closed**: blocklist still rejects abuse with `422`; unverified messages during AI outages/timeouts return `unavailable: true` -> `503 Retry-After: 5` instead of unrestricted `201` | `VERIFIED` (`tests/moderation.test.ts` `3/3`, `tests/chat.commentary.contract.test.ts` `3/3`, `tests/audit.security-and-races.test.ts`) |
+| **WebSocket Origin & Gaps (`src/ws/hub.ts`)** | WS `/ws` upgrade lacked `Origin` header validation and neither `/ws` nor `/balls?since=` emitted explicit `replay_gap` signals | Shared `isOriginAllowed()` rejects disallowed browser `Origin` headers with `403`; added `maxClients` guard (`503`), server/REST `replay_gap` metadata, and client catch-up recovery (`web/src/pages/MatchCentrePage.tsx`) | `VERIFIED` (`tests/ws.reconnect.test.ts` — including 50 simultaneous clients `< 1 s`, restart recovery, `replay_gap`, `403` Origin check) |
+| **Durable Retention & Lock Keepalive** | Background simulator auto-pruned balls every 6 h by default and `lockClient` lacked keepalive / error circuit breaker | Auto-prune disabled unless `DEMO_RETENTION_HOURS > 0`; added TCP keepalive, lock `SELECT 1` heartbeat, and `consecutiveTickFailures` auto-recovery | `VERIFIED` (`tests/matches.contract.test.ts` `4/4`, `tests/audit.security-and-races.test.ts` Item 8) |
+| **Redis Distributed Rate Limiting & Disconnects** | `createRateLimiter` was in-memory only and `createRedisBroadcastBus().close()` could hang if broker already disconnected | Added Redis `INCR`/`PEXPIRE`/`PTTL` `DistributedRateStore` across auth/chat/reactions with local fallback + non-blocking `close()` disconnect handling | `VERIFIED` (`tests/redis.pubsub.test.ts` `2/2` via local RESP2 TCP broker; managed Cloud Redis `UNVERIFIED`) |
+| **Input Validation & Ask Coverage** | `:id` path params lacked strict Zod pattern check; Ask needed explicit `"previous over"` and `"wickets fallen"` routing | Added `parseMatchIdParam()` across all match routes (`400` on invalid `:id`, SQLi rejected pre-DB) and added relative over/wicket matching in `src/ai/ask.ts` | `VERIFIED` (`tests/ask.test.ts` `3/3`, `tests/audit.security-and-races.test.ts`) |

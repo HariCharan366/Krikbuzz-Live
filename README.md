@@ -1,70 +1,127 @@
 # Krikbuzz Live
 
 Krikbuzz Live is a real-time T20 cricket match centre built with TypeScript, Express 5, WebSockets (`ws`), React 19, and PostgreSQL.
-It pairs a deterministic scoring engine and gap-free WebSocket replay (`?since=`) with live over predictions, multilingual-moderated chat, and batched AI commentary.
-Ask the Match restricts Gemini/Groq to typed server queries with numeric grounding checks so no cricket stat is ever hallucinated.
+It combines a pure deterministic cricket scoring engine, gap-free WebSocket delivery & replay (`?since=`) with explicit replay-gap detection, transactional over predictions, fail-closed multilingual-moderated chat, and grounded AI commentary & match Q&A.
 
-- **Live URL:** https://krikbuzz-live-yaj1.onrender.com
 - **API Spec:** [openapi.yaml](openapi.yaml) · **CI:** [.github/workflows/ci.yml](.github/workflows/ci.yml)
 - **Docs:** [PLAN.md](PLAN.md) · [AUDIT.md](AUDIT.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [STUDY_GUIDE.md](STUDY_GUIDE.md) · [WALKTHROUGH.md](WALKTHROUGH.md) · [PROGRESS.md](PROGRESS.md) · [TOMORROW.md](TOMORROW.md)
 
-## Stack
-- **Backend:** TypeScript, Node.js, Express 5, `ws`, Zod v4, `bcrypt`, `jsonwebtoken`, `pg` (Supabase PostgreSQL via Supavisor Session Pooler `:5432`), optional Redis (`redis@6.4.0`)
-- **Frontend:** React 19, Vite 8, Tailwind CSS v4 (mobile-first `360 px+`, Dark & Light themes, PWA service worker, SVG run/wagon charts, keyboard & screen-reader accessible)
-- **AI:** `@google/genai` (`gemini-3.5-flash-lite`) for 25-ball batch commentary; `groq-sdk` (`openai/gpt-oss-20b`) prioritized for realtime moderation fast-lane & Ask the Match (cross-provider fallback enabled)
-- **Tests:** Vitest + Supertest + 50-seed randomized property suite + 50-client WS loadtest (`scripts/loadtest.ts`) + live contract smoke (`scripts/live-smoke.ts`) + Chrome headless Lighthouse (`13.9.1`)
+---
 
-## Setup & One-Command Demo
-1. Copy [.env.example](.env.example) to `.env` and fill in `DATABASE_URL` (Supavisor Session Mode `:5432`), `DB_SCHEMA=krikbuzz_dev` (local dev), `TEST_DATABASE_URL` (`TEST_DB_SCHEMA=krikbuzz_test`), `JWT_SECRET` (≥32 chars), `SEED_ADMIN_PASSWORD` (≥8 chars), `SEED_FAN_PASSWORD` (≥8 chars), and optional `GEMINI_API_KEY` / `GROQ_API_KEY` / `REDIS_URL` / `CORS_ORIGIN`. There are no default secret or password fallbacks in code.
-2. Install dependencies:
+## Features
+- **M1 Auth & Roles:** Bcrypt cost-10 password hashing, JWT Bearer auth, signup hardcoded to `fan`, server-enforced `requireRole('admin')` on `/simulate` and `/metrics`, login rate limiting (`429`), strict input validation (`400`).
+- **M2 Live Scoring Engine & Always-Live Simulator:** Pure deterministic `deriveMatchScoreboard()` (`src/engine/scoring.ts`), 20 seeded T20 scripts, dedicated `pg.Client` advisory lock (`advisoryLock.ts`) with keepalive & auto-recovery, single-round-trip Postgres CTE persistence (`2.5 s` cadence), durable Postgres `balls` history (automatic deletion disabled by default unless `DEMO_RETENTION_HOURS > 0`).
+- **M3 Realtime WebSocket & Gap-Free Replay:** Buffer-before-replay + synchronous dedupe, `?since=<seq>` replay, explicit server/client `replay_gap` detection & HTTP recovery, ping/pong heartbeats, `128 KB` send-buffer backpressure eviction, WebSocket `Origin` validation (`403`), and exponential backoff + jitter reconnect.
+- **M4 Predictions & Leaderboard:** Transactional over lock (`409` on 1st ball, `409` on duplicate/modification), idempotent `10/3/0` bucket scoring, leaderboard with accuracy %, streaks, and Fan of the Over badge.
+- **M5 Moderated Chat:** Realtime match chat, 5 attempts / 10 s enforced *before* moderation (`429`, distributed via Redis when configured), EN/HI/TE Latin & Devanagari/Telugu blocklist (`422`), isolated fast-lane AI moderation failing closed (`503 Retry-After`) on outage so moderation outages never open an unrestricted chat bypass, XML prompt isolation, React plain-text XSS safety.
+- **M6 Grounded AI Commentary & Ask:** Async non-blocking `type: "commentary"` batches (25 balls/request + lookahead + varied single-ball templates) and Ask the Match typed query routing (`get_score`, `get_top_scorer`, `get_best_bowler`, `get_batter_stats`, `get_over_summary` incl. `"previous over"`, `get_run_rate`, `get_required_rate`) with numeric grounding verification and strict off-topic refusal.
+- **M7 Accessible Mobile-First UI:** React 19 + Tailwind v4 (`360 px+`), Dark & Light themes, loading/empty/error/offline/reconnecting states, `aria-live` scoreboard, keyboard tab navigation, full scorecards, charts, insights, and ball emoji reactions.
+- **G1 / G2 / Bonus:** Optional `REDIS_URL` Pub/Sub multi-instance WS fan-out & distributed rate limiting (with graceful disconnect fallback), grounded 3-highlight AI innings summary, PWA offline service worker, in-tab wicket alerts, and Web Speech Voice Ask.
+
+---
+
+## Technology Stack
+- **Backend:** TypeScript, Node.js >= 22, Express 5, `ws`, Zod v4, `bcrypt`, `jsonwebtoken`, `pg` (PostgreSQL via Supavisor Session Pooler `:5432`), optional `redis@6.4.0`
+- **Frontend:** React 19, Vite 8, Tailwind CSS v4
+- **AI Providers:** `@google/genai` (`gemini-3.5-flash-lite`) + `groq-sdk` (`openai/gpt-oss-20b`) with deterministic fallbacks
+- **Testing:** Vitest + Supertest + 50-seed randomized property tests + 50-client WS tests
+
+---
+
+## Architecture Summary
+One Node process (or multiple horizontal nodes behind `REDIS_URL`) serves the Express REST API, WebSocket `/ws` upgrade handler, built Vite SPA (`web/dist`), and single-leader `demo` simulator elected by a dedicated Postgres session advisory lock (`pg_try_advisory_lock`). See [ARCHITECTURE.md](ARCHITECTURE.md) for sequence diagrams, replay protocol, schema, and 100k fan scaling design.
+
+---
+
+## Local Installation & Database Setup
+
+1. Copy [.env.example](.env.example) to `.env` (never commit `.env` or real secrets).
+2. Configure environment variables in `.env`:
+   - `DATABASE_URL` — Supabase Supavisor **Session Mode `:5432`** URL (`DB_SCHEMA=krikbuzz_dev` locally; production uses `public`).
+   - `TEST_DATABASE_URL` — Isolated test database URL (`TEST_DB_SCHEMA=krikbuzz_test`). Refuses to run tests against production.
+   - `JWT_SECRET` — Random `>= 32` character secret (required in production; no fallback in code).
+   - `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` (`>= 8` chars), `SEED_FAN_EMAIL`, `SEED_FAN_PASSWORD` (`>= 8` chars).
+   - `GEMINI_API_KEY`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`, `LLM_TIMEOUT_MS` — Optional AI provider credentials.
+   - `REDIS_URL` — Optional Redis URI for multi-instance WS Pub/Sub & distributed rate limiting (falls back to local mode when unset).
+   - `CORS_ORIGIN` — Optional comma-separated allowed browser origins for HTTP CORS and WebSocket `Origin` checks.
+   - `DEMO_RETENTION_HOURS` — Set to `0` (default) to retain full durable ball history in Postgres; set `> 0` only if scheduled cleanup is desired.
+3. Install dependencies, migrate, seed, and launch the simulator + UI:
    ```bash
    npm install
-   ```
-3. **One-command local demo** (migrates + seeds `krikbuzz_dev`, builds if needed, starts unified API + WS + UI):
-   ```bash
-   npm run demo
-   ```
-4. Manual development, build, and live verification commands:
-   ```bash
    npm run db:migrate
    npm run db:seed
    npm run dev
-   npm run build
-   npm start
-   npm test
-   npm run loadtest -- https://krikbuzz-live-yaj1.onrender.com --clients=50 --duration=20
-   npm run verify:live -- https://krikbuzz-live-yaj1.onrender.com
-   npm run smoke:live -- https://krikbuzz-live-yaj1.onrender.com
+   ```
+   Or run the single-command local demo (migrates + seeds `krikbuzz_dev`, builds if needed, and starts the unified server):
+   ```bash
+   npm run demo
    ```
 
-## Test Logins (Seeded from Environment)
-Seeded idempotently via `npm run db:seed`, `npm run demo`, or first server boot using credentials from `.env` / Render environment variables (passwords are never stored in code or docs):
-| Role | Default Email (`SEED_*_EMAIL`) | Password Env Var |
+### Seeded Accounts (Read from Environment)
+Passwords are read exclusively from environment variables (`SEED_ADMIN_PASSWORD` / `SEED_FAN_PASSWORD`) and are never committed to source or documentation:
+| Role | Email Env Var (Default) | Password Env Var |
 | :--- | :--- | :--- |
-| `admin` | `admin@krikbuzz.live` | `admin@123` |
-| `fan` | `fan@krikbuzz.live` | `fan@1234` |
+| `admin` | `SEED_ADMIN_EMAIL` (`admin@krikbuzz.live`) | `SEED_ADMIN_PASSWORD` |
+| `fan` | `SEED_FAN_EMAIL` (`fan@krikbuzz.live`) | `SEED_FAN_PASSWORD` |
+
+---
+
+## Security Advisory: Required Production Credential Rotation
+Because earlier commit `59ac0a4` temporarily placed plain-text test seed passwords into `README.md` on the public repository, **rotate production credentials before evaluation**:
+1. In the **Render Dashboard → Environment**, generate new strong values (`>= 16` random chars) for `SEED_ADMIN_PASSWORD`, `SEED_FAN_PASSWORD`, and `JWT_SECRET` (if any shared secret was reused). Do **not** paste them into git or docs.
+2. Redeploy (`Manual Deploy → Deploy latest commit`) so `seedDatabase()` (`ON CONFLICT (email) DO UPDATE`) re-hashes the new passwords into the production `users` table with `bcrypt`.
+3. Optionally review any API keys if ever exposed externally and share demo reviewer credentials only via a private channel.
+
+---
+
+## API & WebSocket Documentation
+Full OpenAPI 3.0.3 schema is in [openapi.yaml](openapi.yaml). Core endpoints:
+- `GET /api/health` → `200 {"status":"ok"}`
+- `GET /api/health/db` → `200 {"status":"ok","db":"ok"}` (`503` on DB failure)
+- `POST /api/auth/signup` `{email,password,name}` → `201 {"token","user"}` (role hardcoded `'fan'`)
+- `POST /api/auth/login` `{email,password}` → `200 {"token","user"}` (`429` rate limited)
+- `GET /api/matches` / `GET /api/matches/:id`
+- `GET /api/matches/:id/balls?since=<seq>` → `200 {"balls":[...],"replayGap":null|{...}}`
+- `POST /api/matches/:id/predictions` `{innings,over,bucket}` → `201` (`409` duplicate/locked)
+- `GET /api/matches/:id/leaderboard` → `200 {"leaderboard":[...],"fanOfTheOver":...}`
+- `POST /api/matches/:id/chat` `{text}` → `201` (`422` moderated abuse, `429` >= 6 req/10 s, `503` moderation unavailable)
+- `POST /api/matches/:id/ask` `{question}` → `200 {"answer":"..."}`
+- `POST /api/matches/:id/simulate` (admin only: `401`/`403`)
+- `GET /api/metrics` (admin only telemetry) · `GET /api/matches/:id/summary` · `GET /api/matches/:id/insights` · `GET/POST /api/matches/:id/reactions`
+
+### WebSocket `/ws?matchId=<id>[&since=<seq>]`
+- Enforces `Origin` validation (`403` on disallowed browser origins) and slow-consumer eviction (`bufferedAmount > 128 KB`).
+- Sends `{"type":"connected","matchId","since","serverTime"}` first, followed by ordered replay rows (`seq > since`, or active `cycle` when `since` is omitted).
+- Emits `{"type":"replay_gap","requestedSince","expectedSeq","earliestAvailableSeq","latestSeq"}` whenever replayed `seq` values have a missing gap, then streams `{"type":"ball","seq":...,"sentAt":...}` and async `{"type":"commentary","seq":...}`, `"chat"`, `"reaction"`, `"leaderboard"`, and `"innings_summary"` frames.
+
+---
+
+## Testing & Verification Commands
+```bash
+npm run typecheck
+npm test
+npm run build
+npm run loadtest -- http://localhost:3000 --clients=50 --duration=15
+npm run verify:live -- http://localhost:3000
+npm run smoke:live -- http://localhost:3000
+```
+
+---
+
+## Production Deployment & Always-Live Hosting Caveats
+- **Single Render Service (`render.yaml`):** `buildCommand: npm ci && npm run build`, `startCommand: npm start`, `healthCheckPath: /api/health`.
+- **Important Free-Tier Limitation:** **Render Free instances spin down after ~15 minutes of inactivity.** An always-live 24/7 background simulator cannot be guaranteed on a sleeping free plan without external `GET /api/health` keep-alive pings (every 5 minutes) or upgrading `render.yaml` to an always-on instance (`plan: starter`).
+
+---
 
 ## Feature Status (Honest)
-- **M1 Auth & Roles (`VERIFIED`):** Bcrypt passwords (`$2b$10$`), JWT bearer auth, signup enforces `fan` (verified live ignoring `role: "admin"`), `requireRole('admin')` guards `/api/matches/:id/simulate` and `/api/metrics` (live RBAC `401`/`403` verified), login rate-limited (`429`), expired/tampered JWTs return `401`.
-- **M2 Live Feed & Simulator (`VERIFIED`):** Pure deterministic `deriveMatchScoreboard()` (`src/engine/scoring.ts`) property-tested across 50 randomized 2-innings matches, 20 seeded T20 scripts, dedicated `pg.Client` advisory lock with DB backend-kill recovery drill, 1-RT atomic CTE ball persistence (`clock_timestamp()`), 2.5 s loop, cycle rollover, 6 h pruning preserving `current_cycle`, `/api/matches`, `/api/matches/:id`, `/api/matches/:id/balls?since=`, `/api/matches/:id/simulate` (no pause).
-- **M3 Realtime & Replay (`VERIFIED`):** Persist-first broadcast (`commitToBroadcastMs` live `p50=0.57 ms / p95=0.98 ms / max=2.73 ms`), buffer+replay+dedupe, omit `since` = current cycle only, ping/pong heartbeats, `128 KB` slow-socket eviction, reconnect backoff+jitter + Catch-Up banner. Calibrated **live Render 50-client WS loadtest (`12 s`, `300` deliveries):** `50/50` connected, `0` missing/dups/gaps, `persistToReceiveMs` `p50=246 ms / p95=581 ms / max=945 ms`, `sentToReceiveMs` `p50=209 ms / p95=259 ms`.
-- **M4 Predictions & Leaderboard (`VERIFIED`):** Transactional over lock (`409`), 20-request concurrency race test (`1x 201, 19x 409`), idempotent `10/3/0` scoring, live smoke verified (`201` open over, `409` duplicate, `409` locked over), leaderboard with accuracy %, streaks, and Fan of the Over badge.
-- **M5 Chat & Moderation (`VERIFIED`):** Realtime match chat, 5 attempts / 10 s enforced *before* moderation (`429` verified sequentially on Render: `6` requests completed in `4,744 ms` returning `201, 422, 422, 201, 201, 429`), isolated moderation fast lane (`<= 1.8 s` timeout, zero RPM spacing, Groq >= 60% quota reserved for Ask), English/Hindi/Telugu Latin & script abuse blocked (`422`) even when LLM is down, XML isolation, plain-text React XSS safety.
-- **M6 AI Commentary & Ask (`VERIFIED`):** Non-blocking `type: "commentary"`, 25-ball aligned batch cache + lookahead prefetch (`idx % 25 >= 15`, `maxTokens: 4096`) + varied single-ball template fallback; Ask verified locally (30 factual/unanswerable/injection questions) and live on Render (`200` grounded live score, off-topic weather refusal, `"999"` injection rejection) with singular/plural stat formatting.
-  - **Honest live commentary split (`https://krikbuzz-live-yaj1.onrender.com`):**
-    - **Latest warm-cache window (`seq 14550..14649`):** **`100/100` (`100.0%`) AI-generated**, **`0` template fallback (`0.0%`)**, **`0` pending**, confirmed via server `/api/metrics` (`commentaryStats`: `91` cache hits, `0` template fallbacks, `0` batch parse errors since deploy at `uptimeSeconds: 238`).
-    - **Cold-start reference right after Render AI keys first booted (`seq 13911..14028`):** `111/118` (`94.07%`) AI vs `7/118` (`5.93%`) varied template fallback on uncached opening script balls before initial batches settled.
-    - **Live `/api/metrics` provider status (`uptimeSeconds: 238`):** `gemini` (`configured: true`, `gemini-3.5-flash-lite`) `7` calls / `4` successes / `3` transient `503 UNAVAILABLE` upstream spikes; `groq` (`configured: true`, `openai/gpt-oss-20b`) `8` calls / `6` successes / `2` errors (0 rate limits, 0 cooldowns).
-- **M7 UI, Accessibility & Next-Level Polish (`VERIFIED` locally; two-phone check remaining):** Chrome headless Lighthouse Accessibility `100` / Best Practices `100` / SEO `91`; exact `360 px` zero-overflow verified across all 7 tabs, Light/Dark themes, and login screen; over-by-over run chart, wagon-wheel breakdown, full batting/bowling scorecards, FoW, partnerships, last-6 strip, reduced-motion animations, code-computed win probability + key moments, and ball reactions. Interactive two-phone touch check documented in [TOMORROW.md](TOMORROW.md).
-- **Reliability & DX (`VERIFIED`):** Structured JSON secret-scrubbing logger (`src/lib/logger.ts`), admin `/api/metrics`, live-feed-first load shedding (`503 Retry-After`), exponential-backoff DB startup retry, idempotent migrations, `npm run demo`, `npm run smoke:live`, [openapi.yaml](openapi.yaml), and [.github/workflows/ci.yml](.github/workflows/ci.yml).
-- **G1 Multi-Instance Redis Pub/Sub (`VERIFIED` locally via RESP2 broker; Cloud Redis `UNVERIFIED`):** Proven locally across 2 instances sharing `krikbuzz_test` advisory lock; managed external `REDIS_URL` remains `UNVERIFIED` ([TOMORROW.md](TOMORROW.md)).
-- **G2 Innings Summary (`VERIFIED`):** Code-verified 3-highlight summaries (`GET /api/matches/:id/summary` + `innings_summary` WS event).
-- **Bonus PWA, Browser Wicket Alerts & Voice Ask (`BUILD VERIFIED` / Mobile Browser Prompts `UNVERIFIED`):** Offline shell service worker, open-tab `Notification` toggle, Web Speech Voice Ask compile and serve cleanly; real phone permissions & closed-tab VAPID server push remain `UNVERIFIED` ([TOMORROW.md](TOMORROW.md)).
+- **M1–M4, M6, G2 (`VERIFIED`):** Covered by local unit/property/contract suites against `krikbuzz_test` (with deterministic mock LLMs in CI). Live Render deployment checks are documented in [TOMORROW.md](TOMORROW.md) and **pending re-push/deploy verification** of this security & reliability batch.
+- **M5 Moderation Fail-Closed (`VERIFIED` locally):** Verified `422` blocklist, `429` sequential rate limit, XML prompt isolation, and `503 Retry-After` when AI moderation is offline/slow (`tests/moderation.test.ts`, `tests/chat.commentary.contract.test.ts`). Note: requires `GROQ_API_KEY` or `GEMINI_API_KEY` configured in production for non-blocklist chat messages to be approved (`201`).
+- **G1 Multi-Instance Redis Pub/Sub & Rate Limiting (`VERIFIED` locally via in-process RESP2 broker; Managed Cloud Redis `UNVERIFIED`):** Verified across 2 local HTTP/WS/Simulator instances for single leader election, ordered ball/chat fan-out, cross-instance shared `429` rate limits, and graceful broker disconnect (`tests/redis.pubsub.test.ts`).
+- **Bonus PWA, Wicket Browser Alerts, Voice Ask (`BUILD VERIFIED` / Mobile Phone Prompts `UNVERIFIED`):** Closed-tab VAPID Web Push omitted (`UNVERIFIED`).
+
+---
 
 ## AI Usage Log
-- **Phase 1–5:** Used AI coding assistance for scaffolding TypeScript Express 5 + React 19 + Tailwind v4 architecture, Supabase pooler & schema-isolation guards, dedicated advisory-lock lifecycle, deterministic cricket engine & 20 T20 scripts, buffer+replay WS hub, dual-provider LLM router (`gemini-3.5-flash-lite` 25-ball batches + `openai/gpt-oss-20b` interactive moderation/Ask with numeric grounding), plus 5 live AI smoke calls.
-- **Phase 6:** Polished M7 keyboard/ARIA accessibility, executed 50-client WS loadtest + 10-minute uninterrupted WS soak, scanned git history for secrets, and authored initial `ARCHITECTURE.md` & `WALKTHROUGH.md`.
-- **Phase 7:** Added G2 grounded innings summary (`src/ai/summary.ts`), G1 optional `REDIS_URL` Pub/Sub layer + 2-instance RESP2 test (`src/ws/pubsub.ts`), PWA service worker, in-tab wicket alerts, Voice Ask, and `MORNING.md`.
-- **Part 1 Audit (`AUDIT.md`):** Independently wrote and executed 10 adversarial break-tests (50-seed randomized scorecard property suite, 20-request prediction concurrency race, 30-question Ask injection battery, 4 s hung commentary check, Postgres lock `pg_terminate_backend` recovery, HTTP security/CORS/`413` probes, Chrome Lighthouse `360x800`). Caught and fixed 3 real baseline failures (moderation stretched/spaced obfuscation, missing HTTP security headers/CORS & `500` on >100 KB payload, low-contrast dark-mode placeholders).
-- **Part 2 Next Level:** Added full scorecard/FoW/partnerships/over-chart/wagon-wheel panels, documented `logistic-t20-v1` win-probability + key-moments engine (`src/engine/insights.ts`), Light/Dark theme + reduced-motion boundary animations, leaderboard streaks/accuracy/Fan of the Over + rate-limited ball emoji reactions, WS Catch-Up banner, structured logger, admin `/api/metrics`, live-feed-protecting load shedder, DB retry backoff, `npm run demo`, `openapi.yaml`, and GitHub Actions CI.
-- **Performance, Commentary & Live Smoke Finalization:** Collapsed simulator DB persistence from 7 round trips to 1 atomic CTE with `LeaderMatchState` in memory, added `sentAt` + RTT-halving clock-offset calibration in `scripts/loadtest.ts`, isolated moderation into a non-RPM fast lane (`src/ai/llm.ts`) with rate limiting *before* moderation (`src/routes/chat.ts`), added `scripts/verify-live.ts` and `scripts/live-smoke.ts` (`8/8` end-to-end checks passing on live Render), ran `depcheck` + unused-symbol cleanup checks, and recorded [TOMORROW.md](TOMORROW.md) for final manual phone checks & submission.
+- Initial TypeScript/Express/WebSocket/React architecture, deterministic scoring engine, 20 T20 scripts, Supabase/advisory-lock guards, and G1/G2 stretch features were developed pair-programming with AI assistance.
+- Audit & hardening passes added 50-seed randomized scorecard property tests, 20-way prediction race tests, fail-closed `503` moderation safety, `Origin`-checked WS upgrades, explicit `replay_gap` detection & durable Postgres retention, Redis distributed rate limiting & disconnect handling, 50-client <1s WS fan-out + restart recovery tests, and credential hygiene + rotation docs.

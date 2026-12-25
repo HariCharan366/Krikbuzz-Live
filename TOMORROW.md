@@ -4,7 +4,16 @@ Everything below lists what remains **UNVERIFIED** or manual-only before your fi
 
 ---
 
-## 1. Final Automated Live Checks (Run Before Submitting)
+## 0. Mandatory Credential Rotation & Approval Before Deploying
+
+1. **Rotate Exposed Seed Passwords (from commit `59ac0a4`):**
+   In **Render Dashboard → Environment**, update `SEED_ADMIN_PASSWORD`, `SEED_FAN_PASSWORD`, and `JWT_SECRET` (new random values, never saved to git/docs).
+2. **Confirm AI Keys Are Set:** Ensure `GEMINI_API_KEY` and `GROQ_API_KEY` are configured in Render so chat moderation can verify clean messages (`201`) instead of returning fail-closed `503`.
+3. **Review & Push Local Commits (`git push origin main`):** Because pushing to `main` deploys Render automatically, push once you are ready for the hardened build to go live.
+
+---
+
+## 1. Final Automated Live Checks (Run After Pushing)
 
 Run from the repository root (`krikbuzz-live`) against the deployed Render URL:
 

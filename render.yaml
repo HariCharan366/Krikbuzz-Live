@@ -1,3 +1,9 @@
+# Render Blueprint for Krikbuzz Live
+# IMPORTANT (Always-Live Simulator Limitation):
+# `plan: free` spins down after ~15 minutes with zero inbound HTTP traffic unless pinged
+# externally (e.g., GET /api/health every 5 minutes) and cannot guarantee 24/7 uninterrupted
+# ticks. For guaranteed always-on background simulation without keep-alive pings, switch
+# `plan: free` -> `plan: starter`.
 services:
   - type: web
     name: krikbuzz-live
@@ -27,3 +33,19 @@ services:
         value: fan@krikbuzz.live
       - key: SEED_FAN_PASSWORD
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: LLM_TIMEOUT_MS
+        value: "6000"
+      - key: REDIS_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DEMO_RETENTION_HOURS
+        value: "0"

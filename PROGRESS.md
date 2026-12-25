@@ -42,8 +42,10 @@
   - Added secret-scrubbing structured JSON logger (`src/lib/logger.ts`), admin-only `GET /api/metrics` (`401`/`403`/`200`, verified live returning `wsConnections`, `broadcastLatencyMs`, `llmQueueDepth`, `loadShed`), live-feed-protecting load shedder (`src/middleware/loadShed.ts`), `withDbRetry()` startup backoff, and explicit idempotent double-migration test.
 - **Developer Experience (`6921d70`, `tests/dx.test.ts` `3/3`):**
   - Added `npm run demo` (`scripts/demo.ts` verified with `DEMO_DRY_RUN=1` on `krikbuzz_dev`), complete OpenAPI 3.0.3 spec (`openapi.yaml`), and `.github/workflows/ci.yml`.
-- **Fresh Verification Results (after all Part 2 code & UI changes):**
-  - `npm run typecheck && npm run build && npm test`: **`19/19` test files passed, `71/71` tests passed**, `0` failures, `0` skipped.
-  - **50-client WS Loadtest (`127.0.0.1:3096`, `15 s`):** `50/50` connected, `6` balls (`seq 258..263`), `0` missing, `0` duplicates, `0` gaps, persist-to-receive `p50=0 ms / p95=434 ms / max=435 ms`, fanout spread `p95=7 ms / max=12 ms`.
+- **Fresh Verification Results (after Part 2 UI & Part 3 Security/Reliability Hardening):**
+  - `npm run typecheck && npm run build && npm test` (strictly isolated on `krikbuzz_test`): **`20/20` test files passed, `84/84` tests passed**, `0` failures, `0` skipped.
+  - **50-Client Simultaneous WS Test (Vitest integration):** `50/50` clients connected, 5 rapid deliveries received strictly in order `[1..5]` within `< 1 s`, plus server restart `seq` continuity recovery verified (`tests/ws.reconnect.test.ts`).
+  - **Security & Moderation Fixes:** Removed exposed `README.md` passwords (`59ac0a4` remediation — credential rotation on Render documented in `README.md` & `TOMORROW.md` and requires manual operator action), switched AI chat moderation to **fail-closed** (`503 Retry-After` when LLM offline/timed out; `422` blocklist preserved), added WS `Origin` validation (`403`), `:id` param validation (`400`), `replay_gap` detection (server + REST + client), durable retention default (`DEMO_RETENTION_HOURS=0`), and distributed Redis rate limiting + disconnect resilience (`tests/redis.pubsub.test.ts`).
+  - **Deployment Guard:** Kept changes local / uncommitted-to-deploy until user approves pushing to `main` (which triggers automatic Render redeploy).
   - **Chrome Headless Lighthouse (`13.9.1`, Mobile):** `Accessibility 100`, `Best Practices 100`, `SEO 91`.
   - **Chrome Headless Exact `360 px` Width Audit:** All 7 match tabs, Light theme Scorecard, and Auth page verified `scrollWidth === 360`, `overflow: false`.
