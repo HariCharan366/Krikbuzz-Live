@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { defaultLlmClient, type LlmClient } from '../ai/llm.js';
 import { moderateChatMessage } from '../ai/moderation.js';
 import { getPool } from '../db/pool.js';
+import { logger } from '../lib/logger.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
@@ -105,10 +106,34 @@ export function createChatRouter(options?: {
 
       const mod = await moderateChatMessage(body.text, llm);
       if (mod.blocked) {
+        logger.warn('chat', 'Chat message rejected by moderation', {
+          matchId,
+          status: 422,
+          source: mod.source,
+          provider: mod.provider ?? null,
+          latencyMs: mod.latencyMs ?? 0,
+        });
         throw new AppError(422, 'Message blocked by moderation policy');
       }
       if (mod.unavailable) {
-        res.setHeader('Retry-After', '5');
+        const stats = llm.getProviderStats?.();
+        const cooldownMsCandidates = [stats?.groq, stats?.gemini]
+          .filter((p): p is NonNullable<typeof p> => Boolean(p && p.configured && p.cooldownRemainingMs > 0))
+          .map((p) => p.cooldownRemainingMs);
+        const retryAfterSec =
+          cooldownMsCandidates.length > 0 &&
+          cooldownMsCandidates.every((ms) => ms > 5_000)
+            ? Math.min(60, Math.max(5, Math.ceil(Math.min(...cooldownMsCandidates) / 1000)))
+            : 5;
+
+        res.setHeader('Retry-After', String(retryAfterSec));
+        logger.warn('chat', 'Chat moderation temporarily unavailable', {
+          matchId,
+          status: 503,
+          retryAfterSec,
+          latencyMs: mod.latencyMs ?? 0,
+          attempts: mod.attempts ?? [],
+        });
         throw new AppError(503, 'Chat moderation temporarily unavailable; please retry shortly');
       }
 
@@ -123,6 +148,14 @@ export function createChatRouter(options?: {
       options?.wsHub?.broadcastToMatch(matchId, {
         type: 'chat',
         message,
+      });
+
+      logger.info('chat', 'Chat message accepted', {
+        matchId,
+        status: 201,
+        source: mod.source,
+        provider: mod.provider ?? null,
+        latencyMs: mod.latencyMs ?? 0,
       });
 
       res.status(201).json({ message });

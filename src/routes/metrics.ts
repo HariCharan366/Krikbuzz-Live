@@ -34,8 +34,12 @@ export function createMetricsRouter(options: MetricsRouterOptions = {}): Router 
         errors: 0,
         timeouts: 0,
         rateLimits: 0,
+        rpmRateLimits: 0,
+        rpdRateLimits: 0,
         lastError: null,
         inCooldown: queueDepth.geminiInCooldown,
+        cooldownReason: null,
+        cooldownRemainingMs: 0,
       },
       groq: {
         configured: false,
@@ -45,8 +49,12 @@ export function createMetricsRouter(options: MetricsRouterOptions = {}): Router 
         errors: 0,
         timeouts: 0,
         rateLimits: 0,
+        rpmRateLimits: 0,
+        rpdRateLimits: 0,
         lastError: null,
         inCooldown: queueDepth.groqInCooldown,
+        cooldownReason: null,
+        cooldownRemainingMs: 0,
       },
     };
     const shedStatus = options.loadShedder?.getStatus() ?? {
@@ -78,6 +86,7 @@ export function createMetricsRouter(options: MetricsRouterOptions = {}): Router 
       },
       llmProviders: snapshot.llmProviders,
       commentaryStats: snapshot.commentaryStats,
+      moderationStats: snapshot.moderationStats,
     });
 
     res.status(200).json(snapshot);

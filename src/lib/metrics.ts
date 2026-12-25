@@ -17,6 +17,20 @@ export interface CommentaryStatsSnapshot {
   batchParseErrors: number;
 }
 
+export interface ModerationStatsSnapshot {
+  total: number;
+  allowed: number;
+  blockedBlocklist: number;
+  blockedAi: number;
+  cacheHits: number;
+  unavailable: number;
+  fallbackTriggered: number;
+  fallbackSuccesses: number;
+  lastUnavailableReason: string | null;
+  lastUnavailableAt: string | null;
+  latencyMs: BroadcastLatencySnapshot;
+}
+
 export interface RuntimeMetricsSnapshot {
   status: 'ok';
   uptimeSeconds: number;
@@ -27,6 +41,7 @@ export interface RuntimeMetricsSnapshot {
   llmQueueDepth: LlmQueueDepthSnapshot;
   llmProviders: LlmProvidersStatsSnapshot;
   commentaryStats: CommentaryStatsSnapshot;
+  moderationStats: ModerationStatsSnapshot;
   loadShed: {
     active: boolean;
     shedCount: number;
@@ -74,11 +89,22 @@ class LatencySeries {
 export class RuntimeMetrics {
   private readonly broadcastLatency = new LatencySeries();
   private readonly commitToBroadcastLatency = new LatencySeries();
+  private readonly moderationLatency = new LatencySeries();
   private shedCount = 0;
   private commentaryCacheHits = 0;
   private commentaryAiGenerated = 0;
   private commentaryTemplateFallback = 0;
   private commentaryBatchParseErrors = 0;
+  private modTotal = 0;
+  private modAllowed = 0;
+  private modBlockedBlocklist = 0;
+  private modBlockedAi = 0;
+  private modCacheHits = 0;
+  private modUnavailable = 0;
+  private modFallbackTriggered = 0;
+  private modFallbackSuccesses = 0;
+  private modLastUnavailableReason: string | null = null;
+  private modLastUnavailableAt: string | null = null;
 
   recordBroadcastLatency(ms: number): void {
     this.broadcastLatency.record(ms, 0);
@@ -104,6 +130,28 @@ export class RuntimeMetrics {
     this.commentaryBatchParseErrors += 1;
   }
 
+  recordModeration(entry: {
+    outcome: 'allowed' | 'blocked_blocklist' | 'blocked_ai' | 'cache_hit' | 'unavailable';
+    latencyMs: number;
+    fallbackTriggered?: boolean;
+    fallbackSucceeded?: boolean;
+    unavailableReason?: string;
+  }): void {
+    this.modTotal += 1;
+    this.moderationLatency.record(entry.latencyMs, 0);
+    if (entry.outcome === 'allowed') this.modAllowed += 1;
+    else if (entry.outcome === 'blocked_blocklist') this.modBlockedBlocklist += 1;
+    else if (entry.outcome === 'blocked_ai') this.modBlockedAi += 1;
+    else if (entry.outcome === 'cache_hit') this.modCacheHits += 1;
+    else if (entry.outcome === 'unavailable') {
+      this.modUnavailable += 1;
+      this.modLastUnavailableReason = entry.unavailableReason ?? 'unavailable';
+      this.modLastUnavailableAt = new Date().toISOString();
+    }
+    if (entry.fallbackTriggered) this.modFallbackTriggered += 1;
+    if (entry.fallbackSucceeded) this.modFallbackSuccesses += 1;
+  }
+
   incrementShedCount(): void {
     this.shedCount += 1;
   }
@@ -111,11 +159,22 @@ export class RuntimeMetrics {
   reset(): void {
     this.broadcastLatency.reset();
     this.commitToBroadcastLatency.reset();
+    this.moderationLatency.reset();
     this.shedCount = 0;
     this.commentaryCacheHits = 0;
     this.commentaryAiGenerated = 0;
     this.commentaryTemplateFallback = 0;
     this.commentaryBatchParseErrors = 0;
+    this.modTotal = 0;
+    this.modAllowed = 0;
+    this.modBlockedBlocklist = 0;
+    this.modBlockedAi = 0;
+    this.modCacheHits = 0;
+    this.modUnavailable = 0;
+    this.modFallbackTriggered = 0;
+    this.modFallbackSuccesses = 0;
+    this.modLastUnavailableReason = null;
+    this.modLastUnavailableAt = null;
   }
 
   getBroadcastLatency(): BroadcastLatencySnapshot {
@@ -132,6 +191,22 @@ export class RuntimeMetrics {
       aiGenerated: this.commentaryAiGenerated,
       templateFallback: this.commentaryTemplateFallback,
       batchParseErrors: this.commentaryBatchParseErrors,
+    };
+  }
+
+  getModerationStats(): ModerationStatsSnapshot {
+    return {
+      total: this.modTotal,
+      allowed: this.modAllowed,
+      blockedBlocklist: this.modBlockedBlocklist,
+      blockedAi: this.modBlockedAi,
+      cacheHits: this.modCacheHits,
+      unavailable: this.modUnavailable,
+      fallbackTriggered: this.modFallbackTriggered,
+      fallbackSuccesses: this.modFallbackSuccesses,
+      lastUnavailableReason: this.modLastUnavailableReason,
+      lastUnavailableAt: this.modLastUnavailableAt,
+      latencyMs: this.moderationLatency.snapshot(),
     };
   }
 
@@ -153,6 +228,7 @@ export class RuntimeMetrics {
       llmQueueDepth: input.llmQueueDepth,
       llmProviders: input.llmProviders,
       commentaryStats: this.getCommentaryStats(),
+      moderationStats: this.getModerationStats(),
       loadShed: {
         active: input.loadShedActive,
         shedCount: this.shedCount,
