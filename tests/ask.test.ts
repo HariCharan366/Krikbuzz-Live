@@ -153,6 +153,14 @@ describe('Ask the Match — typed queries, numeric grounding, and fallback', () 
     const overAns = await answerMatchQuestion('How did over 1 go?', sb, NO_LLM);
     expect(overAns.answer).toContain('10 runs');
     expect(overAns.answer).toContain('1 wicket');
+
+    const prevOverAns = await answerMatchQuestion('What happened in the previous over?', sb, NO_LLM);
+    expect(prevOverAns.query).toBe('get_over_summary');
+    expect(prevOverAns.answer).toContain('Over 1');
+
+    const wicketsAns = await answerMatchQuestion('How many wickets have fallen?', sb, NO_LLM);
+    expect(wicketsAns.query).toBe('get_score');
+    expect(wicketsAns.answer).toContain('10/1');
   });
 
   it('refuses questions the data cannot answer (e.g. RRR in 1st innings, future over, weather)', async () => {

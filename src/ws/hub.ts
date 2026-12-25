@@ -4,10 +4,13 @@ import { getPool } from '../db/pool.js';
 import { mapBallRow, type DbBallRow } from '../engine/simulator.js';
 import type { BallRecord } from '../engine/types.js';
 import { defaultMetrics } from '../lib/metrics.js';
+import { isOriginAllowed } from '../middleware/origin.js';
 import type { MatchBroadcastBus } from './pubsub.js';
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_MAX_WS_BUFFERED_BYTES = 128 * 1024;
+const DEFAULT_MAX_WS_CLIENTS = 2_000;
+const MATCH_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 interface TrackedSocket extends WebSocket {
   isAlive?: boolean;
@@ -29,6 +32,7 @@ interface ClientEntry {
 export interface WebSocketHubOptions {
   heartbeatIntervalMs?: number;
   maxBufferedBytes?: number;
+  maxClients?: number;
   broadcastBus?: MatchBroadcastBus;
 }
 
@@ -56,11 +60,19 @@ export function attachWebSocketHub(
 ): WebSocketHub {
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_WS_BUFFERED_BYTES;
+  const maxClients =
+    options.maxClients ?? Number(process.env.MAX_WS_CLIENTS || DEFAULT_MAX_WS_CLIENTS);
   const broadcastBus = options.broadcastBus;
 
   const wss = new WebSocketServer({ noServer: true });
   const rooms = new Map<string, Set<ClientEntry>>();
   let isClosed = false;
+
+  function totalClientCount(): number {
+    let total = 0;
+    for (const set of rooms.values()) total += set.size;
+    return total;
+  }
 
   function deliverBallLocally(ball: BallRecord): void {
     const set = rooms.get(ball.matchId);
@@ -135,8 +147,30 @@ export function attachWebSocketHub(
       entry.buffer.push(frame);
       return;
     }
-    if (typeof frame.seq === 'number' && frame.seq <= entry.lastSentSeq) {
-      return;
+    if (typeof frame.seq === 'number') {
+      if (frame.seq <= entry.lastSentSeq) {
+        return;
+      }
+      // Detect non-contiguous live gap (e.g. dropped Redis Pub/Sub message during broker blip)
+      if (entry.lastSentSeq > 0 && frame.seq > entry.lastSentSeq + 1) {
+        if (broadcastBus?.mode === 'redis') {
+          entry.buffering = true;
+          entry.buffer.push(frame);
+          void replayAndFlush(entry, entry.lastSentSeq);
+          return;
+        }
+        safeSend(
+          entry,
+          JSON.stringify({
+            type: 'replay_gap',
+            matchId: entry.matchId,
+            requestedSince: entry.lastSentSeq,
+            expectedSeq: entry.lastSentSeq + 1,
+            earliestAvailableSeq: frame.seq,
+            latestSeq: frame.seq,
+          }),
+        );
+      }
     }
     if (safeSend(entry, frame.serialized) && typeof frame.seq === 'number') {
       entry.lastSentSeq = frame.seq;
@@ -150,8 +184,20 @@ export function attachWebSocketHub(
       return;
     }
 
+    if (!isOriginAllowed(req.headers.origin, req.headers.host)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (totalClientCount() >= maxClients) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     const matchId = (url.searchParams.get('matchId') || '').trim();
-    if (!matchId) {
+    if (!matchId || !MATCH_ID_RE.test(matchId)) {
       socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
       socket.destroy();
       return;
@@ -216,8 +262,8 @@ export function attachWebSocketHub(
       if (!safeSend(entry, connectedPayload) || isClosed) return;
 
       const pool = getPool();
-      const matchRes = await pool.query<{ id: string; current_cycle: number }>(
-        'SELECT id, current_cycle FROM matches WHERE id = $1',
+      const matchRes = await pool.query<{ id: string; current_cycle: number; last_seq: number }>(
+        'SELECT id, current_cycle, last_seq FROM matches WHERE id = $1',
         [entry.matchId],
       );
       if (matchRes.rowCount === 0) {
@@ -228,6 +274,7 @@ export function attachWebSocketHub(
       }
 
       const currentCycle = Number(matchRes.rows[0].current_cycle);
+      const latestMatchSeq = Number(matchRes.rows[0].last_seq);
       const ballsRes =
         since !== null
           ? await pool.query<DbBallRow>(
@@ -256,9 +303,52 @@ export function attachWebSocketHub(
         return;
       }
 
+      if (since !== null) {
+        if (ballsRes.rows.length === 0 && latestMatchSeq > since) {
+          safeSend(
+            entry,
+            JSON.stringify({
+              type: 'replay_gap',
+              matchId: entry.matchId,
+              requestedSince: since,
+              expectedSeq: since + 1,
+              earliestAvailableSeq: null,
+              latestSeq: latestMatchSeq,
+            }),
+          );
+        } else if (ballsRes.rows.length > 0 && Number(ballsRes.rows[0].seq) > since + 1) {
+          safeSend(
+            entry,
+            JSON.stringify({
+              type: 'replay_gap',
+              matchId: entry.matchId,
+              requestedSince: since,
+              expectedSeq: since + 1,
+              earliestAvailableSeq: Number(ballsRes.rows[0].seq),
+              latestSeq: latestMatchSeq,
+            }),
+          );
+        }
+      }
+
       let maxReplayedSeq = since ?? 0;
+      let prevSeq = since ?? 0;
       for (const row of ballsRes.rows) {
         const ball = mapBallRow(row);
+        if (since !== null && prevSeq > 0 && ball.seq > prevSeq + 1 && ball.seq !== Number(ballsRes.rows[0].seq)) {
+          safeSend(
+            entry,
+            JSON.stringify({
+              type: 'replay_gap',
+              matchId: entry.matchId,
+              requestedSince: prevSeq,
+              expectedSeq: prevSeq + 1,
+              earliestAvailableSeq: ball.seq,
+              latestSeq: latestMatchSeq,
+            }),
+          );
+        }
+        prevSeq = ball.seq;
         const sent = safeSend(
           entry,
           JSON.stringify({ type: 'ball', ...ball, sentAt: new Date().toISOString() }),
@@ -281,6 +371,7 @@ export function attachWebSocketHub(
       entry.lastSentSeq = maxReplayedSeq;
       entry.buffering = false;
 
+      queued.sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
       for (const frame of queued) {
         if (typeof frame.seq === 'number' && frame.seq <= entry.lastSentSeq) {
           continue;

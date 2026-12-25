@@ -155,6 +155,17 @@ export const api = {
   me: () => request<{ user: AuthUser }>('/api/auth/me'),
   matches: () => request<{ matches: MatchSummary[] }>('/api/matches'),
   matchDetail: (matchId: string) => request<MatchDetailResponse>(`/api/matches/${encodeURIComponent(matchId)}`),
+  ballsSince: (matchId: string, since: number) =>
+    request<{
+      balls: BallRecord[];
+      replayGap?: {
+        requestedSince: number;
+        expectedNextSeq: number;
+        firstAvailableSeq: number | null;
+        latestSeq: number;
+        missingCount: number;
+      } | null;
+    }>(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`),
   simulate: (matchId: string, body: { action?: 'step' | 'next_cycle'; count?: number } = {}) =>
     request<{ balls: BallRecord[]; scoreboard: MatchScoreboard }>(
       `/api/matches/${encodeURIComponent(matchId)}/simulate`,

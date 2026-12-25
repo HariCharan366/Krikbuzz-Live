@@ -82,9 +82,16 @@ describe('Audit Break-Tests (Items 1, 4, 5, 6, 7, 8, 9)', () => {
     expect(Number(dbCount.rows[0].count)).toBe(1);
   });
 
-  it('Item 5 Chat Break-Tests: 6th msg -> 429, EN/HI/TE obfuscated Latin abuse -> 422 without LLM, script tags safe', async () => {
+  it('Item 5 Chat Break-Tests: 6th msg -> 429, EN/HI/TE obfuscated Latin abuse -> 422 without LLM, outage fails closed (503), script tags safe', async () => {
     const noLlm: LlmClient = { isConfigured: () => false, async complete() { return null; } };
-    const app = createApp({ llm: noLlm });
+    const allowSafeLlm: LlmClient = {
+      isConfigured: (role) => role === 'moderation',
+      async complete() {
+        return { provider: 'groq', text: '{"blocked": false}' };
+      },
+    };
+    const noLlmApp = createApp({ llm: noLlm });
+    const chatApp = createApp({ llm: allowSafeLlm });
 
     // Obfuscated and multilingual abuse must be blocked even when LLM is down
     const abusiveInputs = [
@@ -103,19 +110,26 @@ describe('Audit Break-Tests (Items 1, 4, 5, 6, 7, 8, 9)', () => {
       expect(mod.blocked, `Expected blocklist to reject "${phrase}"`).toBe(true);
     }
 
-    // Verify 422 via HTTP, then reset bucket before verifying exact 5/10s -> 6th 429 rate limit
-    const modHttp = await request(app)
+    // Verify 422 for abuse and 503 fail-closed outage behavior when AI moderation is offline
+    const modHttp = await request(noLlmApp)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'madarchod team' });
     expect(modHttp.status).toBe(422);
 
+    const outageHttp = await request(noLlmApp)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Unverified outage message' });
+    expect(outageHttp.status).toBe(503);
+    expect(outageHttp.headers['retry-after']).toBe('5');
+
     chatRateLimiter.reset();
 
-    // 5 allowed messages (including plain text XSS script tag), then 6th triggers 429
+    // 5 allowed messages with healthy AI moderator (including plain text XSS script tag), then 6th triggers 429
     for (let i = 1; i <= 5; i += 1) {
       const payload = i === 1 ? '<script>alert("xss")</script>' : `Clean shot #${i}`;
-      const ok = await request(app)
+      const ok = await request(chatApp)
         .post('/api/matches/demo/chat')
         .set('Authorization', `Bearer ${fanToken}`)
         .send({ text: payload });
@@ -125,7 +139,7 @@ describe('Audit Break-Tests (Items 1, 4, 5, 6, 7, 8, 9)', () => {
       }
     }
 
-    const sixth = await request(app)
+    const sixth = await request(chatApp)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'Sixth message within 10s' });
@@ -402,9 +416,9 @@ describe('Audit Break-Tests (Items 1, 4, 5, 6, 7, 8, 9)', () => {
       .send(oversized);
     expect(largeRes.status).toBe(413);
 
-    // SQL injection attempts never error 500
+    // SQL injection / invalid matchId param attempts are rejected cleanly before Postgres
     const sqliMatch = await request(app).get("/api/matches/demo'%20OR%20'1'='1/balls?since=0");
-    expect(sqliMatch.status).toBe(404);
+    expect(sqliMatch.status).toBe(400);
     const sqliSince = await request(app).get('/api/matches/demo/balls?since=1%20OR%201=1');
     expect(sqliSince.status).toBe(400);
 

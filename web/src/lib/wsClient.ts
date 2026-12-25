@@ -6,6 +6,14 @@ export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'e
 export type WsServerMessage =
   | { type: 'connected'; matchId: string; since: number | null; serverTime: string }
   | ({ type: 'ball'; sentAt?: string } & BallRecord)
+  | {
+      type: 'replay_gap';
+      matchId: string;
+      requestedSince: number;
+      expectedSeq: number;
+      earliestAvailableSeq: number | null;
+      latestSeq: number;
+    }
   | { type: 'commentary'; seq: number; commentary: string }
   | { type: 'chat'; message: { id: number; matchId: string; userId: number; userName: string; text: string; createdAt: string } }
   | { type: 'leaderboard'; matchId: string }

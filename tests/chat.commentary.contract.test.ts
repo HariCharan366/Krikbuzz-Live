@@ -31,8 +31,13 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
   });
 
   const mockLlm: LlmClient = {
-    isConfigured: () => false,
-    complete: async () => null,
+    isConfigured: (role) => role === 'moderation',
+    complete: async (req) => {
+      if (req.role === 'moderation') {
+        return { provider: 'groq', text: '{"blocked": false}' };
+      }
+      return null;
+    },
   };
 
   let server: http.Server;
@@ -169,13 +174,15 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
     expect(Date.now() - tAbuse).toBeLessThan(1000);
 
     // 2. Arrival limiter already counted that blocked attempt (1/5); 4 more sequential requests
-    // finish cleanly inside 10s despite 4s slow LLM timeout fallback (~1.5s cap each), then 6th returns 429!
+    // finish inside 10s despite 4s slow LLM timeout cap, failing closed with 503 Retry-After (not 201!),
+    // then 6th sequential attempt returns 429!
     for (let i = 2; i <= 5; i += 1) {
-      const ok = await request(slowApp)
+      const outageRes = await request(slowApp)
         .post('/api/matches/demo/chat')
         .set('Authorization', `Bearer ${fanToken}`)
         .send({ text: `Sequential slow-mod shot #${i}` });
-      expect(ok.status).toBe(201);
+      expect(outageRes.status).toBe(503);
+      expect(outageRes.headers['retry-after']).toBe('5');
     }
 
     const sixth = await request(slowApp)
@@ -183,6 +190,26 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: '6th sequential message within 10s' });
     expect(sixth.status).toBe(429);
+
+    // 3. When moderation LLM is completely unconfigured, blocklist still returns 422 while non-blocklist returns 503 (never 201)
+    const noLlmApp = createApp({
+      simulator,
+      wsHub: hub,
+      llm: { isConfigured: () => false, complete: async () => null },
+    });
+    chatRateLimiter.reset();
+    clearModerationCache();
+    const uncfgAbuse = await request(noLlmApp)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'madarchod bowler' });
+    expect(uncfgAbuse.status).toBe(422);
+
+    const uncfgClean = await request(noLlmApp)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Potential subtle attack without AI' });
+    expect(uncfgClean.status).toBe(503);
   }, 25_000);
 
   it('answers /ask grounded from DB scoreboard and caches 25-ball commentary batches across loops', async () => {

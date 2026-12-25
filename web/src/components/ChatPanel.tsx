@@ -37,7 +37,13 @@ export function ChatPanel({
       onSent(res.message);
     } catch (err) {
       if (err instanceof ApiError) {
-        setSendError(err.message);
+        if (err.status === 503) {
+          setSendError('Chat moderation service is temporarily unavailable. Please retry in a few seconds.');
+        } else if (err.status === 429) {
+          setSendError('Rate limit reached (max 5 messages per 10 seconds). Please wait a moment.');
+        } else {
+          setSendError(err.message);
+        }
       } else {
         setSendError('Failed to send message');
       }

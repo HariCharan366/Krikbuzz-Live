@@ -324,7 +324,9 @@ export class MatchSimulator {
 
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private pruneTimer: ReturnType<typeof setInterval> | null = null;
+  private lockHealthTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private consecutiveTickFailures = 0;
   private stepChain: Promise<unknown> = Promise.resolve();
   private settlementChain: Promise<unknown> = Promise.resolve();
   private leaderStates = new Map<string, LeaderMatchState>();
@@ -408,6 +410,10 @@ export class MatchSimulator {
       clearInterval(this.pruneTimer);
       this.pruneTimer = null;
     }
+    if (this.lockHealthTimer) {
+      clearInterval(this.lockHealthTimer);
+      this.lockHealthTimer = null;
+    }
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -486,18 +492,37 @@ export class MatchSimulator {
         void this.enqueue(async () => {
           if (!this.isLeader || this.stopping) return;
           await this.advanceBallsOnLeader(this.matchId, 1, 'step', { awaitSettlement: false });
+          this.consecutiveTickFailures = 0;
         }).catch((err) => {
+          this.consecutiveTickFailures += 1;
           console.error('[simulator] Tick error:', err);
+          if (this.consecutiveTickFailures >= 2) {
+            this.consecutiveTickFailures = 0;
+            this.handleLockConnectionLost('repeated DB step failures');
+          }
         });
       }, this.tickIntervalMs);
 
-      this.pruneTimer = setInterval(() => {
-        void pruneDemoBallsOlderThan(DEMO_RETENTION_HOURS, this.matchId, {
-          preserveCurrentCycle: true,
-        }).catch((err) => {
-          console.error('[simulator] Prune error:', err);
+      this.lockHealthTimer = setInterval(() => {
+        const clientRef = this.lockClient;
+        if (!clientRef || !this.isLeader || this.stopping) return;
+        void clientRef.query('SELECT 1').catch((err) => {
+          this.handleLockConnectionLost(
+            err instanceof Error ? err.message : 'advisory lock keepalive failed',
+          );
         });
-      }, this.pruneIntervalMs);
+      }, Math.max(10_000, this.lockRetryMs * 5));
+
+      const configuredRetentionHours = Number(process.env.DEMO_RETENTION_HOURS || 0);
+      if (configuredRetentionHours > 0) {
+        this.pruneTimer = setInterval(() => {
+          void pruneDemoBallsOlderThan(configuredRetentionHours, this.matchId, {
+            preserveCurrentCycle: true,
+          }).catch((err) => {
+            console.error('[simulator] Prune error:', err);
+          });
+        }, this.pruneIntervalMs);
+      }
     } catch (err) {
       if (client) {
         await client.end().catch(() => {});

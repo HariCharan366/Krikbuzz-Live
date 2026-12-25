@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { defaultLlmClient, type LlmClient } from '../src/ai/llm.js';
+import type { LlmClient } from '../src/ai/llm.js';
 import {
   buildTemplateInningsSummary,
   clearSummaryCache,
@@ -177,7 +177,8 @@ describe('G2 Innings Summary (unit + grounding + contract)', () => {
 
   it('serves GET /api/matches/:id/summary after innings 1 completes and returns 404 for unknown match', async () => {
     const simulator = new MatchSimulator();
-    const app = createApp({ simulator, llm: defaultLlmClient });
+    const offlineLlm: LlmClient = { isConfigured: () => false, complete: async () => null };
+    const app = createApp({ simulator, llm: offlineLlm });
 
     const beforeRes = await request(app).get('/api/matches/demo/summary');
     expect(beforeRes.status).toBe(200);

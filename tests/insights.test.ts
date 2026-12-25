@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { defaultLlmClient } from '../src/ai/llm.js';
+import type { LlmClient } from '../src/ai/llm.js';
 import { createApp } from '../src/app.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { getPool } from '../src/db/pool.js';
@@ -154,7 +154,8 @@ describe('Part 2 Engine Polish & Match Insights (scorecards, FoW, partnerships, 
     const simulator = new MatchSimulator();
     await simulator.stepMatch('demo', 3);
 
-    const app = createApp({ simulator, llm: defaultLlmClient });
+    const offlineLlm: LlmClient = { isConfigured: () => false, complete: async () => null };
+    const app = createApp({ simulator, llm: offlineLlm });
     const res = await request(app).get('/api/matches/demo/insights');
     expect(res.status).toBe(200);
     expect(res.body.matchId).toBe('demo');

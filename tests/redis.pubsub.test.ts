@@ -3,7 +3,8 @@ import net from 'node:net';
 import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { defaultLlmClient } from '../src/ai/llm.js';
+import type { LlmClient } from '../src/ai/llm.js';
+import { clearModerationCache } from '../src/ai/moderation.js';
 import { createApp } from '../src/app.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { getPool } from '../src/db/pool.js';
@@ -29,6 +30,7 @@ interface RespBroker {
 async function startInProcessRespBroker(): Promise<RespBroker> {
   const channelSubs = new Map<string, Set<net.Socket>>();
   const socketSubs = new Map<net.Socket, Set<string>>();
+  const kvCounters = new Map<string, { val: number; expiresAt: number }>();
 
   function encodeBulk(value: string): string {
     return `$${Buffer.byteLength(value)}\r\n${value}\r\n`;
@@ -160,6 +162,40 @@ async function startInProcessRespBroker(): Promise<RespBroker> {
             }
           }
           sock.write(`:${delivered}\r\n`);
+        } else if (cmd === 'INCR') {
+          const key = args[1] ?? '';
+          const now = Date.now();
+          const cur = kvCounters.get(key);
+          const nextVal = !cur || (cur.expiresAt > 0 && now >= cur.expiresAt) ? 1 : cur.val + 1;
+          const nextExp = !cur || (cur.expiresAt > 0 && now >= cur.expiresAt) ? 0 : cur.expiresAt;
+          kvCounters.set(key, { val: nextVal, expiresAt: nextExp });
+          sock.write(`:${nextVal}\r\n`);
+        } else if (cmd === 'PEXPIRE') {
+          const key = args[1] ?? '';
+          const ms = Number(args[2] ?? 0);
+          const cur = kvCounters.get(key);
+          if (!cur) {
+            sock.write(':0\r\n');
+          } else {
+            cur.expiresAt = Date.now() + ms;
+            sock.write(':1\r\n');
+          }
+        } else if (cmd === 'PTTL') {
+          const key = args[1] ?? '';
+          const cur = kvCounters.get(key);
+          if (!cur) {
+            sock.write(':-2\r\n');
+          } else if (cur.expiresAt <= 0) {
+            sock.write(':-1\r\n');
+          } else {
+            const rem = cur.expiresAt - Date.now();
+            if (rem <= 0) {
+              kvCounters.delete(key);
+              sock.write(':-2\r\n');
+            } else {
+              sock.write(`:${rem}\r\n`);
+            }
+          }
         } else if (cmd === 'QUIT') {
           sock.write('+OK\r\n');
           cleanupSocket(sock);
@@ -198,6 +234,7 @@ describe('G1 Redis Pub/Sub & single simulator leader across 2 local instances', 
   });
 
   beforeEach(async () => {
+    clearModerationCache();
     const pool = getPool();
     await pool.query("DELETE FROM chat_messages WHERE match_id = 'demo'");
     await pool.query("DELETE FROM balls WHERE match_id = 'demo'");
@@ -219,7 +256,7 @@ describe('G1 Redis Pub/Sub & single simulator leader across 2 local instances', 
     await localBus.close();
   });
 
-  it('elects one simulator leader via advisory lock and fans out balls and chat over Redis to Instance B', async () => {
+  it('elects one simulator leader, fans out ordered events, shares distributed rate limits, and handles Redis disconnect gracefully', async () => {
     const broker = await startInProcessRespBroker();
     cleanups.push(() => broker.close());
 
@@ -228,6 +265,14 @@ describe('G1 Redis Pub/Sub & single simulator leader across 2 local instances', 
     const busB: MatchBroadcastBus = await createRedisBroadcastBus(redisUrl);
     cleanups.push(() => busA.close());
     cleanups.push(() => busB.close());
+
+    expect(busA.isHealthy()).toBe(true);
+    expect(busB.isHealthy()).toBe(true);
+
+    const allowModLlm: LlmClient = {
+      isConfigured: (role) => role === 'moderation',
+      complete: async () => ({ provider: 'groq', text: '{"blocked": false}' }),
+    };
 
     const simA = new MatchSimulator({ tickIntervalMs: 60_000, lockRetryMs: 10_000 });
     const simB = new MatchSimulator({ tickIntervalMs: 60_000, lockRetryMs: 10_000 });
@@ -247,8 +292,8 @@ describe('G1 Redis Pub/Sub & single simulator leader across 2 local instances', 
       await new Promise<void>((resolve) => serverB.close(() => resolve()));
     });
 
-    const appA = createApp({ simulator: simA, wsHub: hubA, llm: defaultLlmClient });
-    const appB = createApp({ simulator: simB, wsHub: hubB, llm: defaultLlmClient });
+    const appA = createApp({ simulator: simA, wsHub: hubA, llm: allowModLlm, rateStore: busA });
+    const appB = createApp({ simulator: simB, wsHub: hubB, llm: allowModLlm, rateStore: busB });
     serverA.on('request', appA);
     serverB.on('request', appB);
 
@@ -305,10 +350,9 @@ describe('G1 Redis Pub/Sub & single simulator leader across 2 local instances', 
       clientB.on('error', reject);
     });
 
-    // Instance A advances a live ball -> must reach client connected to Instance B via Redis
-    await simA.stepMatch('demo', 1);
+    // Instance A advances 2 live balls -> must reach client connected to Instance B in order via Redis
+    await simA.stepMatch('demo', 2);
 
-    // Instance A receives a fan chat message -> must reach client connected to Instance B via Redis
     const loginRes = await request(appA).post('/api/auth/login').send({
       email: process.env.SEED_FAN_EMAIL || 'fan@krikbuzz.live',
       password: process.env.SEED_FAN_PASSWORD!,
@@ -316,11 +360,26 @@ describe('G1 Redis Pub/Sub & single simulator leader across 2 local instances', 
     expect(loginRes.status).toBe(200);
     const token = loginRes.body.token as string;
 
-    const chatRes = await request(appA)
+    // Distributed rate limit across instances: 3 messages on Instance A + 2 on Instance B -> 6th on Instance B returns 429
+    for (let i = 1; i <= 3; i += 1) {
+      const resA = await request(appA)
+        .post('/api/matches/demo/chat')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ text: `Cross-node msg A${i}` });
+      expect(resA.status).toBe(201);
+    }
+    for (let i = 4; i <= 5; i += 1) {
+      const resB = await request(appB)
+        .post('/api/matches/demo/chat')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ text: `Cross-node msg B${i}` });
+      expect(resB.status).toBe(201);
+    }
+    const sixthAcrossCluster = await request(appB)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${token}`)
-      .send({ text: 'Great shot across instances!' });
-    expect(chatRes.status).toBe(201);
+      .send({ text: '6th message across cluster must hit shared 429!' });
+    expect(sixthAcrossCluster.status).toBe(429);
 
     await new Promise<void>((resolve, reject) => {
       const deadline = setTimeout(
@@ -328,16 +387,27 @@ describe('G1 Redis Pub/Sub & single simulator leader across 2 local instances', 
         5000,
       );
       const timer = setInterval(() => {
-        const hasBall = receivedOnB.some((m) => m.type === 'ball' && m.seq === 1);
+        const ballSeqs = receivedOnB.filter((m) => m.type === 'ball').map((m) => m.seq);
         const hasChat = receivedOnB.some(
-          (m) => m.type === 'chat' && m.message?.text === 'Great shot across instances!',
+          (m) => m.type === 'chat' && m.message?.text === 'Cross-node msg A1',
         );
-        if (hasBall && hasChat) {
+        if (ballSeqs.includes(1) && ballSeqs.includes(2) && hasChat) {
+          expect(ballSeqs).toEqual([1, 2]);
           clearInterval(timer);
           clearTimeout(deadline);
           resolve();
         }
       }, 25);
     });
+
+    // Simulate Redis disconnect: close broker mid-operation and confirm HTTP/WS stay responsive
+    await broker.close();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(busA.isHealthy()).toBe(false);
+
+    // Local fallback still handles matches read and increments cleanly without crashing
+    const healthAfterRedisDrop = await request(appA).get('/api/matches');
+    expect(healthAfterRedisDrop.status).toBe(200);
+    await simA.stepMatch('demo', 1); // seq 3 still works cleanly locally via Postgres
   });
 });

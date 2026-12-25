@@ -13,9 +13,14 @@ export type BroadcastEnvelope =
       payload: { type: string; seq?: number; [key: string]: unknown };
     };
 
-export interface MatchBroadcastBus {
+export interface DistributedRateStore {
+  incrementWindow: (key: string, windowMs: number) => Promise<{ count: number; ttlMs: number } | null>;
+}
+
+export interface MatchBroadcastBus extends DistributedRateStore {
   readonly mode: 'local' | 'redis';
   readonly instanceId: string;
+  isHealthy: () => boolean;
   publish: (envelope: BroadcastEnvelope) => Promise<void>;
   subscribe: (handler: (envelope: BroadcastEnvelope) => void) => () => void;
   close: () => Promise<void>;
@@ -31,6 +36,9 @@ export function createLocalBroadcastBus(): MatchBroadcastBus {
   return {
     mode: 'local',
     instanceId,
+    isHealthy() {
+      return true;
+    },
     async publish() {
       // Same-instance delivery happens synchronously inside WebSocketHub
     },
@@ -40,6 +48,10 @@ export function createLocalBroadcastBus(): MatchBroadcastBus {
         handlers.delete(handler);
       };
     },
+    async incrementWindow() {
+      // Local rate limiter manages its own in-memory window when Redis is unset
+      return null;
+    },
     async close() {
       handlers.clear();
     },
@@ -48,32 +60,60 @@ export function createLocalBroadcastBus(): MatchBroadcastBus {
 
 export interface RedisBroadcastBusOptions {
   channel?: string;
+  ratePrefix?: string;
 }
 
 /**
- * Multi-instance Redis Pub/Sub broadcast bus powered by REDIS_URL.
- * Each instance ignores its own echoed originId so local sockets keep
- * sub-millisecond direct dispatch without duplicate events.
+ * Multi-instance Redis Pub/Sub broadcast bus and distributed rate-limit coordinator
+ * powered by REDIS_URL. Ignores echoed originId and degrades gracefully if Redis disconnects.
  */
 export async function createRedisBroadcastBus(
   redisUrl: string,
   options: RedisBroadcastBusOptions = {},
 ): Promise<MatchBroadcastBus> {
   const channel = options.channel ?? DEFAULT_BROADCAST_CHANNEL;
+  const ratePrefix = options.ratePrefix ?? 'krikbuzz:rl:';
   const instanceId = crypto.randomUUID();
   const handlers = new Set<(envelope: BroadcastEnvelope) => void>();
 
-  const pubClient = createClient({ url: redisUrl, RESP: 2 });
+  let pubReady = false;
+  let subReady = false;
+  let closed = false;
+
+  const pubClient = createClient({
+    url: redisUrl,
+    RESP: 2,
+    socket: {
+      reconnectStrategy: (retries) => (closed ? false : Math.min(3_000, 100 * 2 ** Math.min(retries, 5))),
+    },
+  });
   const subClient = pubClient.duplicate();
 
+  pubClient.on('ready', () => {
+    pubReady = true;
+  });
+  pubClient.on('end', () => {
+    pubReady = false;
+  });
   pubClient.on('error', (err) => {
+    pubReady = false;
     console.warn('[redis:pub] Client error:', err instanceof Error ? err.message : String(err));
   });
+
+  subClient.on('ready', () => {
+    subReady = true;
+  });
+  subClient.on('end', () => {
+    subReady = false;
+  });
   subClient.on('error', (err) => {
+    subReady = false;
     console.warn('[redis:sub] Client error:', err instanceof Error ? err.message : String(err));
   });
 
   await Promise.all([pubClient.connect(), subClient.connect()]);
+  pubReady = pubClient.isReady;
+  subReady = subClient.isReady;
 
   await subClient.subscribe(channel, (rawMessage) => {
     try {
@@ -87,14 +127,20 @@ export async function createRedisBroadcastBus(
     }
   });
 
-  let closed = false;
-
   return {
     mode: 'redis',
     instanceId,
+    isHealthy() {
+      return !closed && pubReady && subReady && pubClient.isReady && subClient.isReady;
+    },
     async publish(envelope) {
       if (closed || !pubClient.isReady) return;
-      await pubClient.publish(channel, JSON.stringify(envelope));
+      try {
+        await pubClient.publish(channel, JSON.stringify(envelope));
+      } catch (err) {
+        pubReady = false;
+        console.warn('[redis:pub] Publish failed gracefully:', err instanceof Error ? err.message : String(err));
+      }
     },
     subscribe(handler) {
       handlers.add(handler);
@@ -102,15 +148,62 @@ export async function createRedisBroadcastBus(
         handlers.delete(handler);
       };
     },
+    async incrementWindow(key, windowMs) {
+      if (closed || !pubClient.isReady) return null;
+      try {
+        const redisKey = `${ratePrefix}${key}`;
+        const count = await pubClient.incr(redisKey);
+        if (count === 1) {
+          await pubClient.pExpire(redisKey, windowMs);
+        }
+        let ttlMs = await pubClient.pTTL(redisKey);
+        if (ttlMs < 0) {
+          await pubClient.pExpire(redisKey, windowMs);
+          ttlMs = windowMs;
+        }
+        return { count: Number(count), ttlMs: Math.max(100, Number(ttlMs)) };
+      } catch {
+        pubReady = false;
+        return null;
+      }
+    },
     async close() {
       if (closed) return;
       closed = true;
+      pubReady = false;
+      subReady = false;
       handlers.clear();
-      await subClient.unsubscribe(channel).catch(() => {});
-      await Promise.all([
-        subClient.quit().catch(() => subClient.disconnect()),
-        pubClient.quit().catch(() => pubClient.disconnect()),
-      ]);
+
+      async function closeClientSafe(client: typeof pubClient, unsubChannel?: string): Promise<void> {
+        if (!client.isReady) {
+          try {
+            await client.disconnect();
+          } catch {
+            // Ignore already-closed sockets
+          }
+          return;
+        }
+        try {
+          if (unsubChannel) {
+            await Promise.race([
+              client.unsubscribe(unsubChannel),
+              new Promise((r) => setTimeout(r, 400)),
+            ]);
+          }
+          await Promise.race([
+            client.quit(),
+            new Promise((r) => setTimeout(r, 400)),
+          ]);
+        } catch {
+          try {
+            await client.disconnect();
+          } catch {
+            // Ignore
+          }
+        }
+      }
+
+      await Promise.all([closeClientSafe(subClient, channel), closeClientSafe(pubClient)]);
     },
   };
 }

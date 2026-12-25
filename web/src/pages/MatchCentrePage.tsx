@@ -71,10 +71,12 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const [reactionStatus, setReactionStatus] = useState<string | null>(null);
   const [flashMoment, setFlashMoment] = useState<LiveFlashMoment | null>(null);
   const [catchUp, setCatchUp] = useState<CatchUpSummary | null>(null);
+  const [replayGapNotice, setReplayGapNotice] = useState<string | null>(null);
   const [wicketAlerts, setWicketAlerts] = useState(false);
   const [notifyStatus, setNotifyStatus] = useState<string | null>(null);
 
   const wsClientRef = useRef<ReturnType<typeof createMatchWsClient> | null>(null);
+  const gapRecoveryInFlightRef = useRef(false);
   const wicketAlertsRef = useRef(false);
   wicketAlertsRef.current = wicketAlerts;
   const wsReadyForAlertsRef = useRef(false);
@@ -209,7 +211,14 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
               catchUpTracker.markConnected();
               return;
             }
+            if (msg.type === 'replay_gap') {
+              setReplayGapNotice(
+                `Notice: sequence gap detected after #${msg.requestedSince}; synced to live stream (#${msg.earliestAvailableSeq ?? msg.latestSeq}).`,
+              );
+              return;
+            }
             if (msg.type === 'ball') {
+              const prevKnownSeq = maxBallSeqRef.current;
               const incoming: BallRecord = {
                 seq: msg.seq,
                 matchId: msg.matchId,
@@ -233,6 +242,42 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
                 commentary: msg.commentary,
                 createdAt: msg.createdAt,
               };
+
+              if (
+                prevKnownSeq > 0 &&
+                incoming.cycle === cycleRef.current &&
+                incoming.seq > prevKnownSeq + 1 &&
+                !gapRecoveryInFlightRef.current
+              ) {
+                gapRecoveryInFlightRef.current = true;
+                void api
+                  .ballsSince(matchId, prevKnownSeq)
+                  .then((gapRes) => {
+                    if (cancelled) return;
+                    let curCycle = cycleRef.current;
+                    let curList = ballsRef.current;
+                    for (const missed of gapRes.balls) {
+                      const step = applyIncomingBallToCycleState(curCycle, curList, missed);
+                      if (!step.ignored) {
+                        curCycle = step.nextCycle;
+                        curList = step.balls;
+                      }
+                    }
+                    cycleRef.current = curCycle;
+                    ballsRef.current = curList;
+                    setCycle(curCycle);
+                    setBalls(curList);
+                    if (gapRes.replayGap) {
+                      setReplayGapNotice(
+                        `Recovered from delivery gap (#${gapRes.replayGap.expectedNextSeq}–#${gapRes.replayGap.latestSeq}).`,
+                      );
+                    }
+                  })
+                  .catch(() => {})
+                  .finally(() => {
+                    gapRecoveryInFlightRef.current = false;
+                  });
+              }
 
               if (incoming.seq > maxBallSeqRef.current) {
                 maxBallSeqRef.current = incoming.seq;
@@ -468,6 +513,22 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
             type="button"
             onClick={() => setCatchUp(null)}
             className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-semibold text-emerald-200 hover:bg-emerald-500/30"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {replayGapNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/40 px-3.5 py-2 text-xs text-amber-200"
+        >
+          <span>{replayGapNotice}</span>
+          <button
+            type="button"
+            onClick={() => setReplayGapNotice(null)}
+            className="rounded-md bg-amber-500/20 px-2 py-0.5 font-semibold text-amber-200 hover:bg-amber-500/30"
           >
             Dismiss
           </button>

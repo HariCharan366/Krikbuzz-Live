@@ -334,4 +334,185 @@ describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
 
     tracker.dispose();
   });
+
+  it('detects replay gaps cleanly on /ws and GET /balls?since= and rejects untrusted WS Origins (403)', async () => {
+    await simulator.stepMatch('demo', 4, 'step'); // seq 1..4
+    const pool = getPool();
+    // Simulate missing sequence #2..#3 to verify explicit gap detection rather than silent skip
+    await pool.query(`DELETE FROM balls WHERE match_id = 'demo' AND seq IN (2, 3)`);
+
+    const app = createApp(simulator);
+    const httpRes = await new Promise<{ statusCode: number; body: { balls: Array<{ seq: number }>; replayGap: { requestedSince: number; expectedNextSeq: number; firstAvailableSeq: number | null; missingCount: number } | null } }>((resolve, reject) => {
+      http
+        .get(`http://127.0.0.1:${port}/api/matches/demo/balls?since=1`, (res) => {
+          let raw = '';
+          res.on('data', (c) => (raw += c));
+          res.on('end', () => resolve({ statusCode: res.statusCode ?? 0, body: JSON.parse(raw) }));
+        })
+        .on('error', reject);
+    });
+    expect(httpRes.statusCode).toBe(200);
+    expect(httpRes.body.balls.map((b) => b.seq)).toEqual([4]);
+    expect(httpRes.body.replayGap).toMatchObject({
+      requestedSince: 1,
+      expectedNextSeq: 2,
+      firstAvailableSeq: 4,
+      missingCount: 2,
+    });
+
+    const gapEvents: Array<{ type: string; expectedSeq?: number; earliestAvailableSeq?: number; seq?: number }> = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=1`);
+    await new Promise<void>((resolve, reject) => {
+      const dead = setTimeout(() => reject(new Error('WS gap detection timed out')), 4000);
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(String(raw));
+        gapEvents.push(msg);
+        if (msg.type === 'ball' && msg.seq === 4) {
+          clearTimeout(dead);
+          resolve();
+        }
+      });
+      ws.on('error', reject);
+    });
+    ws.close();
+
+    expect(gapEvents.some((e) => e.type === 'replay_gap' && e.expectedSeq === 2 && e.earliestAvailableSeq === 4)).toBe(true);
+
+    // Reject disallowed Origin header during WS upgrade (403)
+    const blockedOriginErr = await new Promise<Error | null>((resolve) => {
+      const badWs = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo`, {
+        headers: { Origin: 'https://evil.example' },
+      });
+      badWs.on('unexpected-response', (_req, res) => {
+        resolve(new Error(`HTTP ${res.statusCode}`));
+      });
+      badWs.on('error', (err) => resolve(err));
+      badWs.on('open', () => {
+        badWs.close();
+        resolve(null);
+      });
+    });
+    expect(blockedOriginErr).not.toBeNull();
+    expect(blockedOriginErr?.message).toContain('403');
+  });
+
+  it('fans out high-frequency deliveries to 50 simultaneous WS clients under 1s and recovers across server restarts', async () => {
+    // 1. 50 simultaneous clients under rapid multi-ball broadcast
+    const clients = Array.from({ length: 50 }, () => ({
+      seqs: [] as number[],
+      receivedAt: [] as number[],
+    }));
+
+    const sockets = await Promise.all(
+      clients.map(
+        (c) =>
+          new Promise<WebSocket>((resolve, reject) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo`);
+            const timer = setTimeout(() => reject(new Error('50-client handshake timeout')), 5000);
+            ws.on('message', (raw) => {
+              const msg = JSON.parse(String(raw)) as BallFrame;
+              if (msg.type === 'connected') {
+                clearTimeout(timer);
+                resolve(ws);
+              } else if (msg.type === 'ball') {
+                c.seqs.push(msg.seq);
+                c.receivedAt.push(Date.now());
+              }
+            });
+            ws.on('error', (err) => {
+              clearTimeout(timer);
+              reject(err);
+            });
+          }),
+      ),
+    );
+
+    const maxDeliverySpreadMs = await (async () => {
+      let worstMs = 0;
+      for (let expectedSeq = 1; expectedSeq <= 5; expectedSeq += 1) {
+        let broadcastStarted = 0;
+        const unsub = simulator.onBallPersisted(() => {
+          broadcastStarted = Date.now();
+        });
+        await simulator.stepMatch('demo', 1, 'step');
+        unsub();
+
+        await new Promise<void>((resolve, reject) => {
+          const deadline = setTimeout(
+            () => reject(new Error(`Not all 50 WS clients received seq ${expectedSeq} within 1s`)),
+            1_000,
+          );
+          const timer = setInterval(() => {
+            if (clients.every((c) => c.seqs.includes(expectedSeq))) {
+              clearInterval(timer);
+              clearTimeout(deadline);
+              resolve();
+            }
+          }, 10);
+        });
+        const elapsed = Date.now() - broadcastStarted;
+        worstMs = Math.max(worstMs, elapsed);
+      }
+      return worstMs;
+    })();
+
+    expect(maxDeliverySpreadMs).toBeLessThan(1_000);
+    for (const c of clients) {
+      expect(c.seqs).toEqual([1, 2, 3, 4, 5]);
+    }
+
+    await Promise.all(
+      sockets.map(
+        (ws) =>
+          new Promise<void>((resolve) => {
+            if (ws.readyState === WebSocket.CLOSED) return resolve();
+            ws.once('close', () => resolve());
+            ws.close();
+          }),
+      ),
+    );
+
+    // 2. Server restart recovery: fresh MatchSimulator + fresh WebSocketHub resume cleanly at seq 6
+    await simulator.stop();
+    const restartedSim = new MatchSimulator({
+      matchId: 'demo',
+      tickIntervalMs: 60_000,
+      lockRetryMs: 100,
+    });
+    const restartedServer = http.createServer(createApp(restartedSim));
+    const restartedHub = attachWebSocketHub(restartedServer, { heartbeatIntervalMs: 60_000 });
+    restartedSim.onBallPersisted((ball) => restartedHub.broadcastBall(ball));
+
+    await new Promise<void>((resolve) => restartedServer.listen(0, '127.0.0.1', resolve));
+    const restartedPort = (restartedServer.address() as { port: number }).port;
+    await restartedSim.start();
+
+    const recoveredClient = new WebSocket(
+      `ws://127.0.0.1:${restartedPort}/ws?matchId=demo&since=4`,
+    );
+    const recoveredSeqs: number[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const dead = setTimeout(() => reject(new Error('Restarted server replay timed out')), 5000);
+      recoveredClient.on('message', (raw) => {
+        const msg = JSON.parse(String(raw)) as BallFrame;
+        if (msg.type === 'connected') {
+          void restartedSim.stepMatch('demo', 1, 'step'); // delivers seq 6 live after replay 5
+        } else if (msg.type === 'ball') {
+          recoveredSeqs.push(msg.seq);
+          if (msg.seq === 6) {
+            clearTimeout(dead);
+            resolve();
+          }
+        }
+      });
+      recoveredClient.on('error', reject);
+    });
+
+    recoveredClient.close();
+    await restartedSim.stop();
+    await restartedHub.close();
+    await new Promise<void>((resolve) => restartedServer.close(() => resolve()));
+
+    expect(recoveredSeqs).toEqual([5, 6]);
+  });
 });

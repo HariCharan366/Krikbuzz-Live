@@ -115,6 +115,19 @@ describe('Phase 4 predictions, transactional over lock, scoring, and leaderboard
       .send({ innings: 1, over: 1, bucket: '6-10' });
     expect(lockedTry.status).toBe(409);
 
+    // Users cannot modify existing predictions before or after locking (PUT denied + duplicate POST 409)
+    const modifyLocked = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ innings: 1, over: 1, bucket: '11+' });
+    expect(modifyLocked.status).toBe(409);
+
+    const putAttempt = await request(app)
+      .put('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ innings: 1, over: 1, bucket: '11+' });
+    expect(putAttempt.status).toBe(404);
+
     // Over 2 is now open; both fans predict Over 2 before Over 2 starts
     const fan1Ov2 = await request(app)
       .post('/api/matches/demo/predictions')

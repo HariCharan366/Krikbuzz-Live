@@ -57,6 +57,8 @@ export async function createDedicatedClient(): Promise<pg.Client> {
     ssl: target.ssl,
     options: `-c search_path=${safeSchema}`,
     connectionTimeoutMillis: 10_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
   });
 
   await client.connect();
