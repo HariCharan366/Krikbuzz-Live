@@ -96,11 +96,12 @@ export function executeTypedQuery(sb: MatchScoreboard, intent: AskIntent): Typed
         target: inn.target,
       };
       const targetPart = inn.target !== null ? ` chasing target ${inn.target}` : '';
+      const statusLabel = inn.isComplete ? `Innings ${inn.innings} completed: ` : '';
       return {
         query: 'get_score',
         answerable: true,
         facts,
-        templateAnswer: `${inn.battingTeam} are ${inn.runs}/${inn.wickets} in ${inn.overs} overs (innings ${inn.innings}, run rate ${inn.runRate}${targetPart}).`,
+        templateAnswer: `${statusLabel}${inn.battingTeam} are ${inn.runs}/${inn.wickets} in ${inn.overs} overs (innings ${inn.innings}, run rate ${inn.runRate}${targetPart}).`,
       };
     }
 
@@ -290,11 +291,20 @@ export function executeTypedQuery(sb: MatchScoreboard, intent: AskIntent): Typed
   }
 }
 
+export function extractExplicitInnings(question: string): 1 | 2 | undefined {
+  const q = question.toLowerCase();
+  if (/\b(1st|first)\s+innings\b|\binnings\s*1\b|\bfirst\s+inning\b|\bcompleted\s+innings\b/.test(q)) {
+    return 1;
+  }
+  if (/\b(2nd|second)\s+innings\b|\binnings\s*2\b|\bsecond\s+inning\b/.test(q)) {
+    return 2;
+  }
+  return undefined;
+}
+
 export function pickQueryDeterministically(question: string, sb: MatchScoreboard): AskIntent {
   const q = question.toLowerCase();
-  const explicitInn1 = /\b(1st|first)\s+innings\b|\binnings\s*1\b/.test(q);
-  const explicitInn2 = /\b(2nd|second)\s+innings\b|\binnings\s*2\b/.test(q);
-  const innings: 1 | 2 | undefined = explicitInn1 ? 1 : explicitInn2 ? 2 : undefined;
+  const innings = extractExplicitInnings(question);
 
   const overMatch = q.match(/\bover\s*(?:#|no\.?\s*)?(\d{1,2})\b/);
   if (overMatch) {
@@ -327,7 +337,7 @@ export function pickQueryDeterministically(question: string, sb: MatchScoreboard
   if (/top\s*scorer|highest\s*scorer|most\s*runs|leading\s*scorer/.test(q)) {
     return { query: 'get_top_scorer', innings };
   }
-  if (/best\s*bowler|most\s*wickets|leading\s*wicket/.test(q)) {
+  if (/best\s*bowler|most\s*wickets|leading\s*wicket|highest\s*wicket\s*taker|top\s*wicket/.test(q)) {
     return { query: 'get_best_bowler', innings };
   }
 
@@ -341,7 +351,7 @@ export function pickQueryDeterministically(question: string, sb: MatchScoreboard
   }
 
   if (
-    /\bscore\b|\bscoreboard\b|\bwickets\b|\bwicket\b|\bovers\b|\bhow\s+many\s+wickets|\bhow\s+is\s+the\s+match/.test(
+    /\bscore\b|\bscoreboard\b|\bwickets\b|\bwicket\b|\bovers\b|\binnings\b|\bhow\s+many\s+wickets|\bhow\s+is\s+the\s+match/.test(
       q,
     )
   ) {
@@ -398,14 +408,24 @@ export function verifyNumericGrounding(answer: string, facts: Record<string, unk
   return tokens.every((num) => allowed.has(num));
 }
 
+export interface AnswerMatchOptions {
+  deterministicStats?: boolean;
+}
+
 export async function answerMatchQuestion(
   question: string,
   scoreboard: MatchScoreboard,
   llm: LlmClient = defaultLlmClient,
+  options: AnswerMatchOptions = {},
 ): Promise<{ answer: string; query: AskQueryName; grounded: boolean }> {
+  const explicitInnings = extractExplicitInnings(question);
+  const detIntent = pickQueryDeterministically(question, scoreboard);
   let intent: AskIntent | null = null;
 
-  if (llm.isConfigured('interactive')) {
+  // For recognized cricket stats queries when deterministicStats is enabled, resolve without extra LLM latency
+  if (options.deterministicStats && detIntent.query !== 'unsupported') {
+    intent = detIntent;
+  } else if (llm.isConfigured('interactive')) {
     const batterNames = Array.from(
       new Set([
         ...Object.keys(scoreboard.innings1.batters),
@@ -441,14 +461,19 @@ export async function answerMatchQuestion(
         '{"query":"get_run_rate","innings":1|2?}',
         '{"query":"get_required_rate"}',
         '{"query":"unsupported"}',
-        `Current innings: ${scoreboard.currentInnings}. Previous/last over: ${prevOverNum}. Known batters in this match: ${batterNames.join(', ') || 'none yet'}.`,
+        `Current innings: ${scoreboard.currentInnings}. Omit "innings" unless the user explicitly asks for innings 1 or 2. Previous/last over: ${prevOverNum}. Known batters in this match: ${batterNames.join(', ') || 'none yet'}.`,
       ].join(' '),
       userPrompt: `<user_question>${escapedQ}</user_question>`,
     });
 
     if (pickerReply) {
       try {
-        intent = askIntentSchema.parse(JSON.parse(extractJsonSubstring(pickerReply.text)));
+        const parsed = askIntentSchema.parse(JSON.parse(extractJsonSubstring(pickerReply.text)));
+        // Never allow LLM to silently query completed innings 1 unless user explicitly asked for it
+        if (!explicitInnings && 'innings' in parsed) {
+          delete (parsed as { innings?: 1 | 2 }).innings;
+        }
+        intent = parsed;
       } catch {
         intent = null;
       }
@@ -456,11 +481,19 @@ export async function answerMatchQuestion(
   }
 
   if (!intent) {
-    intent = pickQueryDeterministically(question, scoreboard);
+    intent = detIntent;
   }
 
   const outcome = executeTypedQuery(scoreboard, intent);
   if (!outcome.answerable) {
+    return {
+      answer: outcome.templateAnswer,
+      query: outcome.query,
+      grounded: true,
+    };
+  }
+
+  if (options.deterministicStats) {
     return {
       answer: outcome.templateAnswer,
       query: outcome.query,

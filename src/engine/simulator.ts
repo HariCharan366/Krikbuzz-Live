@@ -260,40 +260,56 @@ export async function loadCurrentCycleScoreboard(matchId: string): Promise<{
   scoreboard: MatchScoreboard;
 } | null> {
   const pool = getPool();
-  const matchRes = await pool.query<DbMatchRow>(
-    `SELECT id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq
-     FROM matches
-     WHERE id = $1`,
-    [matchId],
-  );
-  const match = matchRes.rows[0];
-  if (!match) return null;
+  const client = await pool.connect();
+  try {
+    // Use REPEATABLE READ snapshot so matches.current_cycle and balls belong to the exact same commit point
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
 
-  const ballsRes = await pool.query<DbBallRow>(
-    `SELECT seq, match_id, cycle, innings, over_num, delivery_in_over,
-            runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
-            dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
-            commentary, created_at
-     FROM balls
-     WHERE match_id = $1 AND cycle = $2
-     ORDER BY seq ASC`,
-    [matchId, match.current_cycle],
-  );
+    const matchRes = await client.query<DbMatchRow>(
+      `SELECT id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq
+       FROM matches
+       WHERE id = $1`,
+      [matchId],
+    );
+    const match = matchRes.rows[0];
+    if (!match) {
+      await client.query('COMMIT');
+      return null;
+    }
 
-  const balls = ballsRes.rows.map(mapBallRow);
-  const scoreboard = deriveMatchScoreboard(
-    {
-      matchId: match.id,
-      title: match.title,
-      teamA: match.team_a,
-      teamB: match.team_b,
-      cycle: Number(match.current_cycle),
-      scriptId: match.current_script_id,
-    },
-    balls,
-  );
+    const ballsRes = await client.query<DbBallRow>(
+      `SELECT seq, match_id, cycle, innings, over_num, delivery_in_over,
+              runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind,
+              dismissed_batter, striker, non_striker, bowler, script_id, ball_key,
+              commentary, created_at
+       FROM balls
+       WHERE match_id = $1 AND cycle = $2
+       ORDER BY seq ASC`,
+      [matchId, match.current_cycle],
+    );
 
-  return { match, balls, scoreboard };
+    await client.query('COMMIT');
+
+    const balls = ballsRes.rows.map(mapBallRow);
+    const scoreboard = deriveMatchScoreboard(
+      {
+        matchId: match.id,
+        title: match.title,
+        teamA: match.team_a,
+        teamB: match.team_b,
+        cycle: Number(match.current_cycle),
+        scriptId: match.current_script_id,
+      },
+      balls,
+    );
+
+    return { match, balls, scoreboard };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export interface SimulatorOptions {

@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type AuthUser } from '../lib/api';
 import { IconMic, IconSparkles } from './SportBrand';
 
@@ -47,8 +47,16 @@ export function AskPanel({ matchId, user, onRequireLogin }: AskPanelProps) {
   const [listening, setListening] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
   const speechSupported = getSpeechRecognitionCtor() !== null;
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [matchId]);
 
   function speakText(text: string) {
     if (!speakReplies || !ttsSupported) return;
@@ -66,19 +74,36 @@ export function AskPanel({ matchId, user, onRequireLogin }: AskPanelProps) {
     const trimmed = text.trim();
     if (!trimmed) return;
 
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const reqSeq = ++requestSeqRef.current;
+
     setError(null);
     setPendingQuestion(trimmed);
     setLoading(true);
     try {
-      const res = await api.askMatch(matchId, trimmed);
+      const res = await api.askMatch(matchId, trimmed, controller.signal);
+      if (reqSeq !== requestSeqRef.current || controller.signal.aborted) {
+        return;
+      }
       setHistory((prev) => [...prev, { q: trimmed, a: res.answer }].slice(-10));
       setQuestion('');
       speakText(res.answer);
     } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        controller.signal.aborted ||
+        reqSeq !== requestSeqRef.current
+      ) {
+        return;
+      }
       setError(err instanceof ApiError ? err.message : 'Unable to answer right now');
     } finally {
-      setLoading(false);
-      setPendingQuestion(null);
+      if (reqSeq === requestSeqRef.current) {
+        setLoading(false);
+        setPendingQuestion(null);
+      }
     }
   }
 

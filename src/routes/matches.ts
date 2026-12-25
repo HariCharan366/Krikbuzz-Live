@@ -29,6 +29,7 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
   const router = Router();
 
   router.get('/matches', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const pool = getPool();
     const matchRes = await pool.query<DbMatchRow>(
       `SELECT id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq
@@ -78,6 +79,7 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
   });
 
   router.get('/matches/:id', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const matchId = parseMatchIdParam(String(req.params.id));
     const loaded = await loadCurrentCycleScoreboard(matchId);
     if (!loaded) {
@@ -101,6 +103,7 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
   });
 
   router.get('/matches/:id/balls', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const matchId = parseMatchIdParam(String(req.params.id));
     const { since } = sinceQuerySchema.parse(req.query);
     const pool = getPool();

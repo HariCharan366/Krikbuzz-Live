@@ -217,12 +217,13 @@ export const api = {
         body: JSON.stringify({ text }),
       },
     ),
-  askMatch: (matchId: string, question: string) =>
+  askMatch: (matchId: string, question: string, signal?: AbortSignal) =>
     request<{ answer: string }>(
       `/api/matches/${encodeURIComponent(matchId)}/ask`,
       {
         method: 'POST',
         body: JSON.stringify({ question }),
+        signal,
       },
     ),
   matchSummary: (matchId: string) =>

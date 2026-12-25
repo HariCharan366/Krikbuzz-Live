@@ -24,7 +24,10 @@ export function createAskRouter(options?: { llm?: LlmClient }) {
       throw new AppError(404, `Match "${matchId}" not found`);
     }
 
-    const result = await answerMatchQuestion(question, loaded.scoreboard, llm);
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await answerMatchQuestion(question, loaded.scoreboard, llm, {
+      deterministicStats: true,
+    });
     res.status(200).json({ answer: result.answer });
   });
 
