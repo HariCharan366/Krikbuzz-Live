@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { config } from '../config.js';
 import { logger } from '../lib/logger.js';
 import { defaultMetrics } from '../lib/metrics.js';
 import {
@@ -192,10 +193,24 @@ export function clearModerationCache(): void {
 }
 
 const MAX_MODERATION_IN_FLIGHT = 16;
-const DEFAULT_PROVIDER_MODERATION_TIMEOUT_MS = 2_400;
 const STUB_MODERATION_TIMEOUT_MS = 1_600;
 let activeModerationCalls = 0;
 const moderationWaiters: Array<() => void> = [];
+
+export function getModerationTimeoutMs(explicitTimeoutMs?: number, llm?: LlmClient): number {
+  if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs;
+  }
+  const clientTimeout = llm?.getModerationTimeoutMs?.();
+  if (typeof clientTimeout === 'number' && Number.isFinite(clientTimeout) && clientTimeout > 0) {
+    return clientTimeout;
+  }
+  const envRaw = process.env.MODERATION_TIMEOUT_MS;
+  if (envRaw && /^\d+$/.test(envRaw.trim())) {
+    return Math.min(15_000, Math.max(500, Number(envRaw.trim())));
+  }
+  return config.ai.moderationTimeoutMs;
+}
 
 async function acquireModerationSlot(waitMs: number): Promise<boolean> {
   if (activeModerationCalls < MAX_MODERATION_IN_FLIGHT) {
@@ -303,9 +318,9 @@ export async function moderateChatMessage(
   }
 
   const usesMultiProvider = typeof llm.completeModerationDetailed === 'function';
-  const perProviderTimeoutMs =
-    options.timeoutMs ??
-    (usesMultiProvider ? DEFAULT_PROVIDER_MODERATION_TIMEOUT_MS : STUB_MODERATION_TIMEOUT_MS);
+  const perProviderTimeoutMs = usesMultiProvider
+    ? getModerationTimeoutMs(options.timeoutMs, llm)
+    : (options.timeoutMs ?? STUB_MODERATION_TIMEOUT_MS);
   const outerWaitBudgetMs = usesMultiProvider ? perProviderTimeoutMs * 2 + 400 : perProviderTimeoutMs;
 
   const acquired = await acquireModerationSlot(perProviderTimeoutMs);
@@ -399,10 +414,16 @@ export async function moderateChatMessage(
       source: 'unavailable',
       latencyMs,
       primaryProvider: primaryAttempt?.provider ?? null,
+      primaryStatusCode: primaryAttempt?.statusCode ?? null,
+      primaryResponseTimeMs: primaryAttempt?.latencyMs ?? null,
       primaryResponse: primaryAttempt?.outcome ?? 'timeout_or_null',
       fallbackProvider: fallbackAttempt?.provider ?? null,
+      fallbackStatusCode: fallbackAttempt?.statusCode ?? null,
+      fallbackResponseTimeMs: fallbackAttempt?.latencyMs ?? null,
       fallbackResponse: fallbackAttempt?.outcome ?? null,
+      cooldownReason: fallbackAttempt?.cooldownReason ?? primaryAttempt?.cooldownReason ?? null,
       cooldownMs: fallbackAttempt?.cooldownMs ?? primaryAttempt?.cooldownMs ?? 0,
+      cooldownState: llm.getQueueDepth?.() ?? null,
       msgLen: text.length,
     });
     return {
@@ -429,9 +450,14 @@ export async function moderateChatMessage(
     logger.info('moderation', 'AI moderation completed', {
       selectedProvider: reply.provider,
       primaryProvider: primaryAttempt?.provider ?? reply.provider,
+      primaryStatusCode: primaryAttempt?.statusCode ?? 200,
+      primaryResponseTimeMs: primaryAttempt?.latencyMs ?? latencyMs,
       primaryResponse: primaryAttempt?.outcome ?? 'success',
       fallbackProvider: fallbackAttempt?.provider ?? null,
+      fallbackStatusCode: fallbackAttempt?.statusCode ?? null,
+      fallbackResponseTimeMs: fallbackAttempt?.latencyMs ?? null,
       fallbackResponse: fallbackAttempt?.outcome ?? null,
+      cooldownState: llm.getQueueDepth?.() ?? null,
       outcome,
       source: 'llm',
       latencyMs,

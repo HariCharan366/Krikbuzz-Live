@@ -27,6 +27,7 @@ const envSchema = z.object({
   GROQ_MODEL: z.string().default('openai/gpt-oss-20b'),
   GROQ_RPM: z.coerce.number().int().min(1).default(10),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(500).default(6_000),
+  MODERATION_TIMEOUT_MS: z.coerce.number().int().min(500).max(15_000).default(4_000),
   REDIS_URL: z.string().optional(),
   CORS_ORIGIN: z.string().optional(),
 });
@@ -90,6 +91,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       groqModel: parsed.GROQ_MODEL.trim() || 'openai/gpt-oss-20b',
       groqRpm: parsed.GROQ_RPM,
       timeoutMs: parsed.LLM_TIMEOUT_MS,
+      moderationTimeoutMs: parsed.MODERATION_TIMEOUT_MS,
     },
     redisUrl: parsed.REDIS_URL?.trim() || undefined,
     corsOrigins: (parsed.CORS_ORIGIN ?? '')
