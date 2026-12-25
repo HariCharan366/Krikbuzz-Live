@@ -24,7 +24,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
 
   return (
     <section aria-label="Full match scorecard and charts" className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-3">
+      <div className="kb-glass flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 p-3.5 sm:px-4">
         <h2 className="text-sm font-bold text-white">Match Scorecard &amp; Charts</h2>
         <div className="flex gap-1.5" role="group" aria-label="Innings selector">
           <button
@@ -57,7 +57,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
       </div>
 
       {/* Over-by-over comparison SVG bar chart */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+      <div className="kb-glass rounded-2xl border border-slate-800 p-4 sm:p-5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
             Over-by-Over Runs Chart
@@ -172,7 +172,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
       </div>
 
       {/* Wagon-wheel style scoring breakdown from stored deliveries */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+      <div className="kb-glass rounded-2xl border border-slate-800 p-4 sm:p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
             Wagon-Wheel Zone &amp; Shot Breakdown ({inn.battingTeam})
@@ -262,7 +262,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
       </div>
 
       {/* Full Batting Scorecard */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+      <div className="kb-glass rounded-2xl border border-slate-800 p-4 sm:p-5">
         <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-300">
           Batting Scorecard — {inn.battingTeam}
         </h3>
@@ -311,7 +311,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
       </div>
 
       {/* Full Bowling Scorecard */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+      <div className="kb-glass rounded-2xl border border-slate-800 p-4 sm:p-5">
         <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-300">
           Bowling Scorecard — {inn.bowlingTeam}
         </h3>
@@ -353,7 +353,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
 
       {/* Partnerships & Fall of Wickets */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+        <div className="kb-glass rounded-2xl border border-slate-800 p-4 sm:p-5">
           <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-300">
             Partnerships
           </h3>
@@ -380,7 +380,7 @@ export function ScorecardPanel({ scoreboard }: ScorecardPanelProps) {
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+        <div className="kb-glass rounded-2xl border border-slate-800 p-4 sm:p-5">
           <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-300">
             Fall of Wickets
           </h3>

@@ -10,7 +10,7 @@ export function InningsSummaryCard({ summaries }: InningsSummaryCardProps) {
   return (
     <section
       aria-label="Innings summaries"
-      className="space-y-3 rounded-xl border border-emerald-500/30 bg-slate-900/90 p-4"
+      className="kb-glass space-y-3 rounded-2xl border border-emerald-500/35 p-4 sm:p-5"
     >
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-bold text-emerald-300">Innings Summary</h2>

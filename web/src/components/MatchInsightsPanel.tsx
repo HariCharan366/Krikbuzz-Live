@@ -16,7 +16,7 @@ export function MatchInsightsPanel({
   return (
     <section aria-label="Match insights and key moments" className="space-y-4">
       {/* Code-computed Win Probability + Match Situation */}
-      <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+      <div className="kb-glass space-y-3 rounded-2xl border border-slate-800 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-white">Win Probability &amp; Match Insights</h2>
           <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">
@@ -83,7 +83,7 @@ export function MatchInsightsPanel({
       {summaries.length > 0 && <InningsSummaryCard summaries={summaries} />}
 
       {/* Grounded Key Moments Feed */}
-      <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/90 p-4">
+      <div className="kb-glass space-y-2.5 rounded-2xl border border-slate-800 p-4 sm:p-5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-white">Key Moments Feed</h3>
           <span className="text-[11px] text-slate-400">Extracted from stored deliveries</span>

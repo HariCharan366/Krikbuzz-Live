@@ -41,7 +41,7 @@ Record the final `loadtest` output (`clientsConnected`, `missingDeliveries`, `du
 Open `https://krikbuzz-live-yaj1.onrender.com` on **one desktop incognito browser** (logged in as `SEED_ADMIN_EMAIL` or a fan) and **one mobile phone** (signed up as a fresh fan account):
 
 1. **Mobile `360 px` Layout & Themes:**
-   - Scroll through all 7 tabs (`Feed`, `Predict`, `Leaderboard`, `Chat`, `Ask`, `Card`, `Insights`) and toggle Dark ↔ Light theme; verify crisp typography and zero horizontal scrolling.
+   - Scroll through the Home Broadcast Dashboard and all 7 Live Match Centre tabs (`Overview`, `Scorecard`, `Commentary`, `Predictions`, `Leaderboard`, `Fan Chat`, `Ask AI`), test the mobile sticky bottom navigation bar, and toggle Dark ↔ Light theme; verify crisp typography and zero horizontal scrolling.
 2. **Real-Time Ball Sync & Boundary Animations:**
    - Watch both screens tick simultaneously every `~2.5 s` (`LIVE` status, wicket/boundary pulse, commentary line arriving smoothly under each delivery).
 3. **Reactions, Predictions & Fan of the Over:**

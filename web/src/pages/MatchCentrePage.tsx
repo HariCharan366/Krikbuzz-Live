@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AskPanel } from '../components/AskPanel';
 import { BallFeed } from '../components/BallFeed';
 import { ChatPanel } from '../components/ChatPanel';
@@ -8,6 +8,16 @@ import { MatchInsightsPanel } from '../components/MatchInsightsPanel';
 import { PredictionPanel } from '../components/PredictionPanel';
 import { Scoreboard, type LiveFlashMoment } from '../components/Scoreboard';
 import { ScorecardPanel } from '../components/ScorecardPanel';
+import {
+  IconBell,
+  IconBolt,
+  IconBroadcast,
+  IconChart,
+  IconChat,
+  IconHome,
+  IconSparkles,
+  IconTrophy,
+} from '../components/SportBrand';
 import {
   api,
   ApiError,
@@ -34,15 +44,30 @@ import {
 } from '../lib/scoring';
 import { createMatchWsClient, type WsConnectionState } from '../lib/wsClient';
 
-type MatchTab = 'feed' | 'scorecard' | 'insights' | 'predict' | 'leaderboard' | 'chat' | 'ask';
+export type MatchTab =
+  | 'overview'
+  | 'scorecard'
+  | 'commentary'
+  | 'predictions'
+  | 'leaderboard'
+  | 'chat'
+  | 'ask';
 
 interface MatchCentrePageProps {
   matchId: string;
   user: AuthUser | null;
+  activeTab: MatchTab;
+  onTabChange: (tab: MatchTab) => void;
   onRequireLogin: () => void;
 }
 
-export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePageProps) {
+export function MatchCentrePage({
+  matchId,
+  user,
+  activeTab,
+  onTabChange,
+  onRequireLogin,
+}: MatchCentrePageProps) {
   const [matchMeta, setMatchMeta] = useState<MatchDetailResponse['match'] | null>(null);
   const [cycle, setCycle] = useState<number>(1);
   const [scriptId, setScriptId] = useState<string>('script-01');
@@ -50,7 +75,6 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [wsState, setWsState] = useState<WsConnectionState>('connecting');
-  const [activeTab, setActiveTab] = useState<MatchTab>('feed');
 
   const [predictions, setPredictions] = useState<PredictionRecord[]>([]);
   const [predLoading, setPredLoading] = useState(false);
@@ -440,9 +464,10 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
 
   if (loading) {
     return (
-      <div className="space-y-3" aria-busy="true" aria-label="Loading match centre">
-        <div className="h-44 animate-pulse rounded-xl border border-slate-800 bg-slate-900/70" />
-        <div className="h-24 animate-pulse rounded-xl border border-slate-800 bg-slate-900/70" />
+      <div className="space-y-4" aria-busy="true" aria-label="Loading match centre">
+        <div className="h-52 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/70" />
+        <div className="h-12 animate-pulse rounded-xl border border-slate-800 bg-slate-900/70" />
+        <div className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/70" />
       </div>
     );
   }
@@ -451,13 +476,13 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     return (
       <div
         role="alert"
-        className="space-y-3 rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-sm text-rose-200"
+        className="space-y-3 rounded-2xl border border-rose-500/40 bg-rose-950/40 p-5 text-sm text-rose-200"
       >
-        <p>{error ?? 'Match data unavailable'}</p>
+        <p className="font-semibold">{error ?? 'Match data unavailable'}</p>
         <button
           type="button"
           onClick={() => window.location.reload()}
-          className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
+          className="rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-700"
         >
           Retry
         </button>
@@ -491,6 +516,28 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
     }
   }
 
+  const tabs: Array<{ key: MatchTab; label: string; icon: ReactNode }> = [
+    { key: 'overview', label: 'Overview', icon: <IconHome className="h-3.5 w-3.5 shrink-0" /> },
+    { key: 'scorecard', label: 'Scorecard', icon: <IconChart className="h-3.5 w-3.5 shrink-0" /> },
+    {
+      key: 'commentary',
+      label: `Commentary (${cycleBalls.length})`,
+      icon: <IconBroadcast className="h-3.5 w-3.5 shrink-0" />,
+    },
+    { key: 'predictions', label: 'Predictions', icon: <IconBolt className="h-3.5 w-3.5 shrink-0" /> },
+    { key: 'leaderboard', label: 'Leaderboard', icon: <IconTrophy className="h-3.5 w-3.5 shrink-0" /> },
+    { key: 'chat', label: 'Fan Chat', icon: <IconChat className="h-3.5 w-3.5 shrink-0" /> },
+    { key: 'ask', label: 'Ask AI', icon: <IconSparkles className="h-3.5 w-3.5 shrink-0" /> },
+  ];
+
+  const activeInn =
+    scoreboard.currentInnings === 2 && scoreboard.innings2
+      ? scoreboard.innings2
+      : scoreboard.innings1;
+  const completedOversInInn = activeInn.oversList.filter((o) => o.isComplete).length;
+  const activeOverObj = activeInn.oversList[activeInn.oversList.length - 1];
+  const legalInCurrentOver = activeOverObj && !activeOverObj.isComplete ? activeOverObj.legalBalls : 0;
+
   return (
     <div className="space-y-4">
       <Scoreboard
@@ -512,7 +559,7 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
           <button
             type="button"
             onClick={() => setCatchUp(null)}
-            className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-semibold text-emerald-200 hover:bg-emerald-500/30"
+            className="rounded-lg bg-emerald-500/20 px-2.5 py-1 font-semibold text-emerald-200 hover:bg-emerald-500/30"
           >
             Dismiss
           </button>
@@ -522,146 +569,221 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
       {replayGapNotice && (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/40 px-3.5 py-2 text-xs text-amber-200"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-200"
         >
           <span>{replayGapNotice}</span>
           <button
             type="button"
             onClick={() => setReplayGapNotice(null)}
-            className="rounded-md bg-amber-500/20 px-2 py-0.5 font-semibold text-amber-200 hover:bg-amber-500/30"
+            className="rounded-lg bg-amber-500/20 px-2.5 py-1 font-semibold text-amber-200 hover:bg-amber-500/30"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2 text-xs">
-        <span className="text-slate-300">Live Wicket Browser Alerts</span>
-        <button
-          type="button"
-          onClick={() => void toggleWicketAlerts()}
-          aria-pressed={wicketAlerts}
-          className={`rounded-lg px-2.5 py-1 font-semibold transition ${
-            wicketAlerts
-              ? 'bg-emerald-500 text-slate-950'
-              : 'border border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'
-          }`}
-        >
-          {wicketAlerts ? 'Alerts On' : 'Enable Alerts'}
-        </button>
+      {/* Utility Action Strip: Alerts + Auth Prompt + Admin Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void toggleWicketAlerts()}
+            aria-pressed={wicketAlerts}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              wicketAlerts
+                ? 'bg-emerald-500 text-slate-950'
+                : 'border border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-emerald-400'
+            }`}
+          >
+            <IconBell className="h-3.5 w-3.5" />
+            <span>{wicketAlerts ? 'Wicket Alerts On' : 'Enable Wicket Alerts'}</span>
+          </button>
+
+          {!user && (
+            <button
+              type="button"
+              onClick={onRequireLogin}
+              className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+            >
+              Sign in to predict, chat &amp; ask AI →
+            </button>
+          )}
+        </div>
+
+        {user?.role === 'admin' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-950/25 px-3 py-1.5 text-xs">
+            <span className="font-bold text-emerald-300">Admin Feed:</span>
+            <button
+              type="button"
+              disabled={adminBusy}
+              onClick={() => void triggerSimulate(1)}
+              className="rounded-lg bg-emerald-500 px-2.5 py-1 font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+            >
+              +1 Ball
+            </button>
+            <button
+              type="button"
+              disabled={adminBusy}
+              onClick={() => void triggerSimulate(6)}
+              className="rounded-lg border border-emerald-500/50 bg-slate-900 px-2.5 py-1 font-semibold text-emerald-300 hover:bg-slate-800 disabled:opacity-60"
+            >
+              +6 Balls
+            </button>
+          </div>
+        )}
       </div>
+
       {notifyStatus && (
         <p role="status" className="text-xs text-amber-300">
           {notifyStatus}
         </p>
       )}
-
-      {summaries.length > 0 && <InningsSummaryCard summaries={summaries} />}
-
-      {!user && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-2.5 text-xs text-slate-300">
-          <span>Sign in as a fan to predict overs, chat, and ask AI.</span>
-          <button
-            type="button"
-            onClick={onRequireLogin}
-            className="rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400"
-          >
-            Sign in
-          </button>
-        </div>
+      {adminMessage && (
+        <p role="status" className="text-xs text-emerald-300">
+          {adminMessage}
+        </p>
       )}
 
-      {user?.role === 'admin' && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-emerald-300">Admin Simulator Controls</span>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={adminBusy}
-                onClick={() => void triggerSimulate(1)}
-                className="rounded-lg bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-              >
-                +1 Ball
-              </button>
-              <button
-                type="button"
-                disabled={adminBusy}
-                onClick={() => void triggerSimulate(6)}
-                className="rounded-lg border border-emerald-500/50 bg-slate-900 px-2.5 py-1 font-semibold text-emerald-300 hover:bg-slate-800 disabled:opacity-60"
-              >
-                +6 Balls
-              </button>
-            </div>
-          </div>
-          {adminMessage && <p className="mt-1.5 text-slate-300">{adminMessage}</p>}
-        </div>
-      )}
-
+      {/* Match Centre Broadcast Navigation Tabs */}
       <div
         role="tablist"
-        aria-label="Match centre panels"
+        aria-label="Match centre sections"
         onKeyDown={(e) => {
-          const order: MatchTab[] = [
-            'feed',
-            'scorecard',
-            'insights',
-            'predict',
-            'leaderboard',
-            'chat',
-            'ask',
-          ];
-          const curIdx = order.indexOf(activeTab);
+          const curIdx = tabs.findIndex((t) => t.key === activeTab);
           if (e.key === 'ArrowRight') {
             e.preventDefault();
-            setActiveTab(order[(curIdx + 1) % order.length]);
+            onTabChange(tabs[(curIdx + 1) % tabs.length].key);
           } else if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            setActiveTab(order[(curIdx - 1 + order.length) % order.length]);
+            onTabChange(tabs[(curIdx - 1 + tabs.length) % tabs.length].key);
           }
         }}
-        className="grid grid-cols-4 gap-1 rounded-xl border border-slate-800 bg-slate-900/90 p-1 text-[11px] sm:grid-cols-7 sm:text-xs"
+        className="kb-glass kb-scroll flex gap-1.5 overflow-x-auto rounded-2xl border border-slate-800 p-1.5 text-xs"
       >
-        {(
-          [
-            ['feed', `Feed (${cycleBalls.length})`],
-            ['scorecard', 'Card'],
-            ['insights', 'Insights'],
-            ['predict', `Ov ${scoreboard.openPrediction.over}`],
-            ['leaderboard', 'Board'],
-            ['chat', 'Chat'],
-            ['ask', 'Ask'],
-          ] as Array<[MatchTab, string]>
-        ).map(([tabKey, label]) => (
-          <button
-            key={tabKey}
-            id={`tab-${tabKey}`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tabKey}
-            aria-controls={`panel-${tabKey}`}
-            onClick={() => setActiveTab(tabKey)}
-            className={`truncate rounded-lg px-1.5 py-2 font-semibold transition ${
-              activeTab === tabKey
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+        {tabs.map((tab) => {
+          const selected = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              id={`tab-${tab.key}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`panel-${tab.key}`}
+              onClick={() => onTabChange(tab.key)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 font-semibold transition sm:flex-1 sm:justify-center ${
+                selected
+                  ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {activeTab === 'feed' && (
-        <section
-          id="panel-feed"
+      {/* Tab Panels */}
+      {activeTab === 'overview' && (
+        <div
+          id="panel-overview"
           role="tabpanel"
-          aria-labelledby="tab-feed"
+          aria-labelledby="tab-overview"
+          className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+        >
+          <div className="space-y-4 lg:col-span-7">
+            <MatchInsightsPanel
+              scoreboard={scoreboard}
+              insights={insights}
+              summaries={summaries}
+            />
+          </div>
+
+          <div className="space-y-4 lg:col-span-5">
+            {/* Quick Access Predictions & Leaderboard Widgets */}
+            <div className="kb-glass space-y-3 rounded-2xl border border-slate-800 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-white">Quick Fan Action</h3>
+                <span className="text-[11px] font-medium text-emerald-300">
+                  {scoreboard.openPrediction.isOpen
+                    ? `Over ${scoreboard.openPrediction.over} Open`
+                    : 'Cycle Ending'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onTabChange('predictions')}
+                  className="flex flex-col items-start gap-1 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-left transition hover:bg-emerald-500/20"
+                >
+                  <IconBolt className="h-4 w-4 text-emerald-400" />
+                  <span className="font-bold text-white">Predict Over {scoreboard.openPrediction.over}</span>
+                  <span className="text-[11px] text-slate-300">
+                    10 pts exact · 3 pts close
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onTabChange('leaderboard')}
+                  className="flex flex-col items-start gap-1 rounded-xl border border-slate-700/80 bg-slate-950/75 p-3 text-left transition hover:border-amber-400/50"
+                >
+                  <IconTrophy className="h-4 w-4 text-amber-400" />
+                  <span className="font-bold text-white">Top Fans ({leaderboard.length})</span>
+                  <span className="truncate text-[11px] text-slate-300">
+                    {leaderboard[0] ? `#1 ${leaderboard[0].name} (${leaderboard[0].totalPoints}p)` : 'View rankings'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {summaries.length > 0 && <InningsSummaryCard summaries={summaries} />}
+
+            {/* Compact Latest Commentary Preview */}
+            <div className="kb-glass space-y-3 rounded-2xl border border-slate-800 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-white">Latest Commentary</h3>
+                <button
+                  type="button"
+                  onClick={() => onTabChange('commentary')}
+                  className="text-xs font-semibold text-emerald-300 hover:underline"
+                >
+                  Full Timeline →
+                </button>
+              </div>
+              <BallFeed
+                balls={cycleBalls.slice(-3)}
+                reactions={reactions}
+                canReact={Boolean(user)}
+                onReact={(seq, emoji) => void handleReact(seq, emoji)}
+                compact
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'scorecard' && (
+        <div id="panel-scorecard" role="tabpanel" aria-labelledby="tab-scorecard">
+          <ScorecardPanel scoreboard={scoreboard} />
+        </div>
+      )}
+
+      {activeTab === 'commentary' && (
+        <section
+          id="panel-commentary"
+          role="tabpanel"
+          aria-labelledby="tab-commentary"
           aria-label="Ball by ball commentary feed"
-          className="space-y-2"
+          className="space-y-3"
         >
           {reactionStatus && (
-            <p role="alert" className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 text-xs text-amber-200">
+            <p
+              role="alert"
+              className="rounded-xl border border-amber-500/40 bg-amber-950/40 px-3.5 py-2 text-xs text-amber-200"
+            >
               {reactionStatus}
             </p>
           )}
@@ -674,31 +796,19 @@ export function MatchCentrePage({ matchId, user, onRequireLogin }: MatchCentrePa
         </section>
       )}
 
-      {activeTab === 'scorecard' && (
-        <div id="panel-scorecard" role="tabpanel" aria-labelledby="tab-scorecard">
-          <ScorecardPanel scoreboard={scoreboard} />
-        </div>
-      )}
-
-      {activeTab === 'insights' && (
-        <div id="panel-insights" role="tabpanel" aria-labelledby="tab-insights">
-          <MatchInsightsPanel
-            scoreboard={scoreboard}
-            insights={insights}
-            summaries={summaries}
-          />
-        </div>
-      )}
-
-      {activeTab === 'predict' && (
-        <div id="panel-predict" role="tabpanel" aria-labelledby="tab-predict">
+      {activeTab === 'predictions' && (
+        <div id="panel-predictions" role="tabpanel" aria-labelledby="tab-predictions">
           <PredictionPanel
             matchId={matchId}
             user={user}
             openPrediction={scoreboard.openPrediction}
+            legalBallsInActiveOver={legalInCurrentOver}
+            completedOversCount={completedOversInInn}
             predictions={predictions}
+            leaderboardTop={leaderboard.slice(0, 3)}
             loading={predLoading}
             onPredicted={() => void loadMyPredictions()}
+            onOpenLeaderboard={() => onTabChange('leaderboard')}
             onRequireLogin={onRequireLogin}
           />
         </div>
