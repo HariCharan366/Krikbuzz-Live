@@ -40,9 +40,8 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
     const key = options.keyFn(req);
 
     if (options.store) {
-      const bucketSlot = Math.floor(Date.now() / options.windowMs);
       const distributed = await options.store
-        .incrementWindow(`${key}:${bucketSlot}`, options.windowMs)
+        .incrementWindow(key, options.windowMs)
         .catch(() => null);
       if (distributed !== null) {
         if (distributed.count > options.max) {
