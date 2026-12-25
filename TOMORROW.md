@@ -8,8 +8,22 @@ Everything below lists what remains **UNVERIFIED** or manual-only before your fi
 
 1. **Rotate Exposed Seed Passwords (from commit `59ac0a4`):**
    In **Render Dashboard → Environment**, update `SEED_ADMIN_PASSWORD`, `SEED_FAN_PASSWORD`, and `JWT_SECRET` (new random values, never saved to git/docs).
-2. **Confirm AI Keys Are Set:** Ensure `GEMINI_API_KEY` and `GROQ_API_KEY` are configured in Render so chat moderation can verify clean messages (`201`) instead of returning fail-closed `503`.
-3. **Review & Push Local Commits (`git push origin main`):** Because pushing to `main` deploys Render automatically, push once you are ready for the hardened build to go live.
+2. **Confirm AI Keys Are Set:** Ensure `GEMINI_API_KEY` and `GROQ_API_KEY` are configured in Render so chat moderation can verify clean messages (`201`) instead of returning fail-closed `503`. Confirm `GEMINI_MODEL` matches a live enabled model (e.g., `gemini-2.5-flash` or `gemini-2.5-flash-lite`) if the default model returns 404/quota errors on your billing tier.
+3. **Clean Synthetic Smoke-Test Data From Production (`smoke-fan@krikbuzz.live`):**
+   Always run the read-only dry-run first, inspect the exact IDs proposed for deletion, and only then apply inside a serializable transaction with a reversible local backup written under gitignored `./tmp/`:
+
+```bash
+# Step A (Read-Only): inspect exact rows on production public schema
+NODE_ENV=production DB_SCHEMA=public npx tsx scripts/cleanup-smoke-data.ts --dry-run
+
+# Step B (Requires explicit confirmation flags): deletes ONLY verified smoke-fan@krikbuzz.live rows & saves reversible backup
+NODE_ENV=production DB_SCHEMA=public ALLOW_PROD_CLEANUP=1 npx tsx scripts/cleanup-smoke-data.ts --apply --confirm-production
+
+# Optional Step C (Reversible rollback if needed):
+# NODE_ENV=production DB_SCHEMA=public ALLOW_PROD_CLEANUP=1 npx tsx scripts/cleanup-smoke-data.ts --restore tmp/<backup-file>.json --confirm-production
+```
+
+4. **Review & Push Local Commits (`git push origin main`):** Because pushing to `main` deploys Render automatically, push once you are ready for the hardened build to go live.
 
 ---
 

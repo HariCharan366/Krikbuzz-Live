@@ -15,6 +15,7 @@ web/dist/
 # Test & coverage artifacts
 coverage/
 .vitest/
+tmp/
 
 # Logs & OS junk
 *.log

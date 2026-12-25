@@ -104,6 +104,7 @@ npm run build
 npm run loadtest -- http://localhost:3000 --clients=50 --duration=15
 npm run verify:live -- http://localhost:3000
 npm run smoke:live -- http://localhost:3000
+NODE_ENV=development npx tsx scripts/cleanup-smoke-data.ts --dry-run
 ```
 
 ---
@@ -125,3 +126,4 @@ npm run smoke:live -- http://localhost:3000
 ## AI Usage Log
 - Initial TypeScript/Express/WebSocket/React architecture, deterministic scoring engine, 20 T20 scripts, Supabase/advisory-lock guards, and G1/G2 stretch features were developed pair-programming with AI assistance.
 - Audit & hardening passes added 50-seed randomized scorecard property tests, 20-way prediction race tests, fail-closed `503` moderation safety, `Origin`-checked WS upgrades, explicit `replay_gap` detection & durable Postgres retention, Redis distributed rate limiting & disconnect handling, 50-client <1s WS fan-out + restart recovery tests, and credential hygiene + rotation docs.
+- Stabilization & QA pass fixed Ask AI stale/cross-innings consistency (`REPEATABLE READ READ ONLY` snapshot in `loadCurrentCycleScoreboard`, deterministic server stat resolution, `Cache-Control: no-store`, frontend `AbortController` + sequence guard), hardened Gemini/Groq shared 429/RPD cooldowns & key redaction, fixed distributed Redis rate-limit fixed-window boundary bursts, and built a safe reversible transaction-backed smoke-data cleanup script (`scripts/cleanup-smoke-data.ts`).
