@@ -115,10 +115,12 @@ export function setStoredToken(token: string | null): void {
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly retryAfterSeconds?: number;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfterSeconds?: number) {
     super(message);
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -135,7 +137,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
-    throw new ApiError(res.status, data.error || `Request failed (${res.status})`);
+    const rawRetry = res.headers.get('Retry-After');
+    const parsedRetry = rawRetry ? Number(rawRetry) : NaN;
+    const retryAfterSeconds =
+      Number.isFinite(parsedRetry) && parsedRetry > 0 ? Math.ceil(parsedRetry) : undefined;
+    throw new ApiError(res.status, data.error || `Request failed (${res.status})`, retryAfterSeconds);
   }
   return data;
 }

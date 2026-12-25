@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type AuthUser, type ChatMessageRecord } from '../lib/api';
 import { IconChat } from './SportBrand';
 
@@ -47,33 +47,69 @@ export function ChatPanel({
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [canRetry, setCanRetry] = useState(false);
+  const [retrySecondsLeft, setRetrySecondsLeft] = useState(0);
+  const inFlightRef = useRef(false);
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = text.trim();
-    if (!trimmed) return;
+  useEffect(() => {
+    if (retrySecondsLeft <= 0) return;
+    const timer = window.setInterval(() => {
+      setRetrySecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [retrySecondsLeft]);
 
+  useEffect(() => {
     setSendError(null);
+    setCanRetry(false);
+    setRetrySecondsLeft(0);
+  }, [matchId]);
+
+  async function submitMessage(rawText: string) {
+    const trimmed = rawText.trim();
+    if (!trimmed || inFlightRef.current) return;
+
+    inFlightRef.current = true;
+    setSendError(null);
+    setCanRetry(false);
     setSending(true);
     try {
       const res = await api.sendChat(matchId, trimmed);
       setText('');
+      setRetrySecondsLeft(0);
       onSent(res.message);
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 503) {
-          setSendError('Chat moderation service is temporarily unavailable. Please retry in a few seconds.');
+          const waitSec = err.retryAfterSeconds ?? 5;
+          setRetrySecondsLeft(waitSec);
+          setCanRetry(true);
+          setSendError(
+            `Chat moderation service is temporarily unavailable. Your message is saved — retry in ${waitSec}s.`,
+          );
         } else if (err.status === 429) {
-          setSendError('Rate limit reached (max 5 messages per 10 seconds). Please wait a moment.');
+          const waitSec = err.retryAfterSeconds ?? 5;
+          setRetrySecondsLeft(waitSec);
+          setCanRetry(true);
+          setSendError(
+            `Rate limit reached (max 5 messages per 10 seconds). Please wait ${waitSec}s before retrying.`,
+          );
         } else {
           setSendError(err.message);
         }
       } else {
-        setSendError('Failed to send message');
+        setCanRetry(true);
+        setSendError('Network error while sending message. Your text was kept so you can retry.');
       }
     } finally {
+      inFlightRef.current = false;
       setSending(false);
     }
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    void submitMessage(text);
   }
 
   return (
@@ -173,26 +209,50 @@ export function ChatPanel({
                 type="text"
                 maxLength={400}
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                disabled={sending}
+                onChange={(e) => {
+                  setText(e.target.value);
+                  if (sendError && !canRetry) setSendError(null);
+                }}
                 placeholder="Share a live match reaction..."
-                className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-400"
+                className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-400 disabled:opacity-60"
               />
               <button
                 type="submit"
-                disabled={sending || !text.trim()}
+                disabled={sending || !text.trim() || retrySecondsLeft > 0}
+                aria-busy={sending}
                 className="shrink-0 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
               >
-                {sending ? 'Sending...' : 'Send'}
+                {sending
+                  ? 'Moderating...'
+                  : retrySecondsLeft > 0
+                    ? `Wait ${retrySecondsLeft}s`
+                    : 'Send'}
               </button>
             </div>
           </div>
-          {sendError && (
-            <p
-              role="alert"
-              className="rounded-xl border border-rose-500/40 bg-rose-950/50 px-3.5 py-2 text-xs text-rose-200"
-            >
-              {sendError}
+          {sending && (
+            <p className="text-[11px] text-sky-300" aria-live="polite">
+              Checking message safety before posting...
             </p>
+          )}
+          {sendError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/50 px-3.5 py-2 text-xs text-rose-200"
+            >
+              <span>{sendError}</span>
+              {canRetry && text.trim() && (
+                <button
+                  type="button"
+                  disabled={sending || retrySecondsLeft > 0}
+                  onClick={() => void submitMessage(text)}
+                  className="shrink-0 rounded-lg border border-rose-400/50 bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-100 transition hover:bg-rose-500/30 disabled:opacity-50"
+                >
+                  {retrySecondsLeft > 0 ? `Retry in ${retrySecondsLeft}s` : 'Retry'}
+                </button>
+              )}
+            </div>
           )}
         </form>
       )}
