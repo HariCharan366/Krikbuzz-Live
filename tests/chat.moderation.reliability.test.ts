@@ -94,7 +94,10 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
     };
     const geminiClient: GeminiLike = {
       models: {
-        generateContent: async ({ contents }) => {
+        generateContent: async ({ contents, config: genConfig }) => {
+          // Never send httpOptions.timeout < 10_000ms as Gemini rejects deadlines < 10s with 400 INVALID_ARGUMENT
+          expect(genConfig?.httpOptions?.timeout).toBeUndefined();
+          expect(genConfig?.abortSignal).toBeDefined();
           geminiCalls += 1;
           const isHarassment = /loser idiot scum/i.test(contents);
           return {

@@ -755,7 +755,6 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
                   maxOutputTokens: Math.max(req.maxTokens ?? 256, 256),
                   ...(req.jsonMode ? { responseMimeType: 'application/json' } : {}),
                   abortSignal: signal,
-                  httpOptions: { timeout: perProviderTimeoutMs },
                 },
               });
               return (response.text ?? '').trim();
@@ -843,7 +842,6 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
           maxOutputTokens: Math.max(req.maxTokens ?? 1024, req.jsonMode ? 512 : 256),
           ...(req.jsonMode ? { responseMimeType: 'application/json' } : {}),
           abortSignal: signal,
-          httpOptions: { timeout: timeoutMs },
         },
       });
       return (response.text ?? '').trim();
