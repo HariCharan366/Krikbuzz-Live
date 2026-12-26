@@ -57,13 +57,19 @@ One Node process (or multiple horizontal nodes behind `REDIS_URL`) serves the Ex
    npm run demo
    ```
 
-### Seeded Accounts (Read from Environment)
-Passwords are read exclusively from environment variables (`SEED_ADMIN_PASSWORD` / `SEED_FAN_PASSWORD`) and are never committed to source or documentation:
-| Role | Email Env Var (Default) | Password Env Var |
-| :--- | :--- | :--- |
-| `admin` | `SEED_ADMIN_EMAIL` (`admin@krikbuzz.live`) | `SEED_ADMIN_PASSWORD` |
-| `fan` | `SEED_FAN_EMAIL` (`fan@krikbuzz.live`) | `SEED_FAN_PASSWORD` |
+## Test Logins
 
+Use these on the live site: https://krikbuzz-live-yaj1.onrender.com
+
+| Role  | Email                | Password            |
+| :---- | :------------------- | :------------------ |
+| Fan   | fan@krikbuzz.live    | <fan@12345>      |
+| Admin | admin@krikbuzz.live  | <admin@1234>    |
+
+- These accounts exist only for this evaluation, and the passwords are not used anywhere else.
+- Anyone can also create their own fan account with the signup form. Signup always creates a `fan`, even if the request asks for `admin`.
+- The admin account can call `POST /api/matches/:id/simulate` and `GET /api/metrics`. A fan gets `403` and a missing token gets `401`.
+- For local development, `npm run db:seed` creates the same two emails from `SEED_ADMIN_PASSWORD` and `SEED_FAN_PASSWORD` in your `.env`.
 ---
 
 ## Security Advisory: Required Production Credential Rotation
