@@ -87,6 +87,7 @@ export interface GeminiLike {
         temperature?: number;
         maxOutputTokens?: number;
         responseMimeType?: string;
+        responseJsonSchema?: unknown;
         abortSignal?: AbortSignal;
         httpOptions?: { timeout?: number };
       };
@@ -495,6 +496,27 @@ class ProviderRunner {
   }
 }
 
+const MODERATION_RESPONSE_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    blocked: { type: 'boolean' },
+    reason: { type: 'string' },
+  },
+  required: ['blocked'],
+  additionalProperties: false,
+} as const;
+
+function hasValidModerationShape(rawText: string): boolean {
+  const raw = JSON.parse(extractJsonSubstring(rawText)) as unknown;
+  const candidate = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
+  return Boolean(
+    candidate &&
+      typeof candidate === 'object' &&
+      !Array.isArray(candidate) &&
+      typeof (candidate as { blocked?: unknown }).blocked === 'boolean',
+  );
+}
+
 export function extractJsonSubstring(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
@@ -688,7 +710,12 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
             }
             if (req.jsonMode) {
               try {
-                JSON.parse(extractJsonSubstring(text));
+                if (req.role === 'moderation' && !hasValidModerationShape(text)) {
+                  throw new Error('Missing boolean blocked field');
+                }
+                if (req.role !== 'moderation') {
+                  JSON.parse(extractJsonSubstring(text));
+                }
               } catch {
                 const classified = groqRunner.recordBypassFailure(
                   new Error('groq-moderation returned invalid JSON'),
@@ -753,7 +780,14 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
                   systemInstruction: req.systemPrompt,
                   temperature: req.temperature ?? 0,
                   maxOutputTokens: Math.max(req.maxTokens ?? 256, 256),
-                  ...(req.jsonMode ? { responseMimeType: 'application/json' } : {}),
+                  ...(req.jsonMode
+                    ? {
+                        responseMimeType: 'application/json',
+                        ...(req.role === 'moderation'
+                          ? { responseJsonSchema: MODERATION_RESPONSE_JSON_SCHEMA }
+                          : {}),
+                      }
+                    : {}),
                   abortSignal: signal,
                 },
               });
@@ -775,7 +809,12 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
             }
             if (req.jsonMode) {
               try {
-                JSON.parse(extractJsonSubstring(text));
+                if (req.role === 'moderation' && !hasValidModerationShape(text)) {
+                  throw new Error('Missing boolean blocked field');
+                }
+                if (req.role !== 'moderation') {
+                  JSON.parse(extractJsonSubstring(text));
+                }
               } catch {
                 const classified = geminiRunner.recordBypassFailure(
                   new Error('gemini-moderation returned invalid JSON'),

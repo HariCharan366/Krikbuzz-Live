@@ -12,8 +12,38 @@ import {
 
 const moderationResponseSchema = z.object({
   blocked: z.boolean(),
-  reason: z.string().optional(),
+  reason: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? undefined),
 });
+
+function parseModerationPayload(rawText: string): {
+  ok: true;
+  data: z.infer<typeof moderationResponseSchema>;
+} | {
+  ok: false;
+  keys: string[];
+} {
+  try {
+    const raw = JSON.parse(extractJsonSubstring(rawText)) as unknown;
+    const unwrapped = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
+    const parsed = moderationResponseSchema.safeParse(unwrapped);
+    if (parsed.success) {
+      return { ok: true, data: parsed.data };
+    }
+    const keys =
+      unwrapped && typeof unwrapped === 'object' && !Array.isArray(unwrapped)
+        ? Object.keys(unwrapped as Record<string, unknown>).slice(0, 8)
+        : Array.isArray(unwrapped)
+          ? [`array(${unwrapped.length})`]
+          : [typeof unwrapped];
+    return { ok: false, keys };
+  } catch {
+    return { ok: false, keys: ['unparseable_json'] };
+  }
+}
 
 // Word-boundary patterns covering English, Hindi (Latin), and Telugu (Latin) abuse
 const BLOCKED_LATIN_WORDS = [
@@ -436,8 +466,9 @@ export async function moderateChatMessage(
     };
   }
 
-  try {
-    const parsed = moderationResponseSchema.parse(JSON.parse(extractJsonSubstring(reply.text)));
+  const parsedResult = parseModerationPayload(reply.text);
+  if (parsedResult.ok) {
+    const parsed = parsedResult.data;
     setCachedDecision(cacheKey, parsed.blocked);
     const outcome = parsed.blocked ? 'blocked_ai' : 'allowed';
     const fallbackSucceeded = Boolean(fallbackTriggered && reply);
@@ -472,30 +503,31 @@ export async function moderateChatMessage(
       latencyMs,
       attempts,
     };
-  } catch {
-    defaultMetrics.recordModeration({
-      outcome: 'unavailable',
-      latencyMs,
-      fallbackTriggered,
-      fallbackSucceeded: false,
-      unavailableReason: 'invalid_json',
-    });
-    logger.warn('moderation', 'AI moderation returned invalid schema payload', {
-      selectedProvider: reply.provider,
-      outcome: 'unavailable',
-      source: 'unavailable',
-      reason: 'invalid_json',
-      latencyMs,
-      msgLen: text.length,
-    });
-    return {
-      blocked: false,
-      unavailable: true,
-      source: 'unavailable',
-      reason: 'AI moderation returned an invalid response',
-      provider: reply.provider,
-      latencyMs,
-      attempts,
-    };
   }
+
+  defaultMetrics.recordModeration({
+    outcome: 'unavailable',
+    latencyMs,
+    fallbackTriggered,
+    fallbackSucceeded: false,
+    unavailableReason: 'invalid_json',
+  });
+  logger.warn('moderation', 'AI moderation returned invalid schema payload', {
+    selectedProvider: reply.provider,
+    outcome: 'unavailable',
+    source: 'unavailable',
+    reason: 'invalid_json',
+    schemaKeys: parsedResult.keys,
+    latencyMs,
+    msgLen: text.length,
+  });
+  return {
+    blocked: false,
+    unavailable: true,
+    source: 'unavailable',
+    reason: 'AI moderation returned an invalid response',
+    provider: reply.provider,
+    latencyMs,
+    attempts,
+  };
 }

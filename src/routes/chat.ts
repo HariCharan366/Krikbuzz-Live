@@ -117,14 +117,21 @@ export function createChatRouter(options?: {
       }
       if (mod.unavailable) {
         const stats = llm.getProviderStats?.();
-        const cooldownMsCandidates = [stats?.groq, stats?.gemini]
-          .filter((p): p is NonNullable<typeof p> => Boolean(p && p.configured && p.cooldownRemainingMs > 0))
-          .map((p) => p.cooldownRemainingMs);
-        const retryAfterSec =
-          cooldownMsCandidates.length > 0 &&
-          cooldownMsCandidates.every((ms) => ms > 5_000)
-            ? Math.min(60, Math.max(5, Math.ceil(Math.min(...cooldownMsCandidates) / 1000)))
-            : 5;
+        const configuredProviders = [stats?.groq, stats?.gemini].filter(
+          (p): p is NonNullable<typeof p> => Boolean(p && p.configured),
+        );
+        const allConfiguredCoolingDown =
+          configuredProviders.length > 0 &&
+          configuredProviders.every((p) => p.cooldownRemainingMs > 5_000);
+        const retryAfterSec = allConfiguredCoolingDown
+          ? Math.min(
+              60,
+              Math.max(
+                5,
+                Math.ceil(Math.min(...configuredProviders.map((p) => p.cooldownRemainingMs)) / 1000),
+              ),
+            )
+          : 5;
 
         res.setHeader('Retry-After', String(retryAfterSec));
         logger.warn('chat', 'Chat moderation temporarily unavailable', {
