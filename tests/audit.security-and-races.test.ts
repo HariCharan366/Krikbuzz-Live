@@ -82,7 +82,7 @@ describe('Audit Break-Tests (Items 1, 4, 5, 6, 7, 8, 9)', () => {
     expect(Number(dbCount.rows[0].count)).toBe(1);
   });
 
-  it('Item 5 Chat Break-Tests: 6th msg -> 429, EN/HI/TE obfuscated Latin abuse -> 422 without LLM, outage fails closed (503), script tags safe', async () => {
+  it('Item 5 Chat Break-Tests: 6th msg -> 429, EN/HI/TE obfuscated Latin abuse -> 422 without LLM, outage accepts 201 and flags metrics, script tags safe', async () => {
     const noLlm: LlmClient = { isConfigured: () => false, async complete() { return null; } };
     const allowSafeLlm: LlmClient = {
       isConfigured: (role) => role === 'moderation',
@@ -110,7 +110,7 @@ describe('Audit Break-Tests (Items 1, 4, 5, 6, 7, 8, 9)', () => {
       expect(mod.blocked, `Expected blocklist to reject "${phrase}"`).toBe(true);
     }
 
-    // Verify 422 for abuse and 503 fail-closed outage behavior when AI moderation is offline
+    // Verify 422 for abuse and 201 flagged fail-through when AI moderation is offline
     const modHttp = await request(noLlmApp)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
@@ -121,8 +121,8 @@ describe('Audit Break-Tests (Items 1, 4, 5, 6, 7, 8, 9)', () => {
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'Unverified outage message' });
-    expect(outageHttp.status).toBe(503);
-    expect(outageHttp.headers['retry-after']).toBe('5');
+    expect(outageHttp.status).toBe(201);
+    expect(outageHttp.body.message.text).toBe('Unverified outage message');
 
     chatRateLimiter.reset();
 

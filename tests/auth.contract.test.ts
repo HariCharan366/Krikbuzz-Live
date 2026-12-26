@@ -7,7 +7,7 @@ import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { closePool, getPool } from '../src/db/pool.js';
-import { seedDatabase } from '../src/db/seed.js';
+import { ensureFirstBootSeed, seedDatabase } from '../src/db/seed.js';
 import { loginRateLimiter } from '../src/middleware/rateLimit.js';
 import { attachWebSocketHub } from '../src/ws/hub.js';
 
@@ -146,5 +146,31 @@ describe('Phase 1 Postgres contract tests (health, auth, RBAC, WS)', () => {
 
     await hub.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('first-boot ensureFirstBootSeed creates fan@krikbuzz.live and admin@krikbuzz.live from env vars only when users is empty', async () => {
+    const pool = getPool();
+    await pool.query('TRUNCATE TABLE predictions, leaderboard_scores, chat_messages, balls, matches, users RESTART IDENTITY CASCADE');
+
+    const didSeed = await ensureFirstBootSeed();
+    expect(didSeed).toBe(true);
+
+    const fanRes = await request(app).post('/api/auth/login').send({
+      email: 'fan@krikbuzz.live',
+      password: fanPassword,
+    });
+    expect(fanRes.status).toBe(200);
+    expect(fanRes.body.user.role).toBe('fan');
+
+    const adminRes = await request(app).post('/api/auth/login').send({
+      email: 'admin@krikbuzz.live',
+      password: adminPassword,
+    });
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.body.user.role).toBe('admin');
+
+    // Subsequent boot does not re-seed when users already exist
+    const secondBoot = await ensureFirstBootSeed();
+    expect(secondBoot).toBe(false);
   });
 });

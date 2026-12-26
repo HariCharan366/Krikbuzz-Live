@@ -132,6 +132,7 @@ export interface LlmClient {
   completeModerationDetailed?: (
     req: LlmTextRequest,
     perProviderTimeoutMs: number,
+    totalBudgetMs?: number,
   ) => Promise<LlmModerationOutcome>;
   getModerationTimeoutMs?: () => number;
   getQueueDepth?: () => LlmQueueDepthSnapshot;
@@ -643,9 +644,15 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
   async function completeModerationWithDetails(
     req: LlmTextRequest,
     perProviderTimeoutMs: number,
+    totalBudgetMs?: number,
   ): Promise<LlmModerationOutcome> {
     const startMs = now();
-    const acquired = await acquireModerationSlot(perProviderTimeoutMs);
+    const overallBudget =
+      typeof totalBudgetMs === 'number' && Number.isFinite(totalBudgetMs) && totalBudgetMs > 0
+        ? totalBudgetMs
+        : perProviderTimeoutMs * 2 + 400;
+    const deadlineMs = startMs + overallBudget;
+    const acquired = await acquireModerationSlot(Math.min(perProviderTimeoutMs, overallBudget));
     if (!acquired) {
       return {
         response: null,
@@ -659,7 +666,22 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
       const preferGroq = shouldPreferGroqForModeration();
       const order: LlmProviderName[] = preferGroq ? ['groq', 'gemini'] : ['gemini', 'groq'];
 
-      for (const provider of order) {
+      const computeAttemptTimeout = (idx: number): number => {
+        const remaining = deadlineMs - now();
+        if (remaining <= 80) return 0;
+        const hasHealthyRemainingFallback = order.slice(idx + 1).some((nextProvider) =>
+          nextProvider === 'groq'
+            ? Boolean(groqClient) && !groqRunner.isInCooldown()
+            : Boolean(geminiClient) && !geminiRunner.isInCooldown(),
+        );
+        if (hasHealthyRemainingFallback) {
+          return Math.min(perProviderTimeoutMs, Math.max(250, Math.floor(remaining / 2)));
+        }
+        return Math.min(perProviderTimeoutMs, remaining);
+      };
+
+      for (let i = 0; i < order.length; i += 1) {
+        const provider = order[i];
         if (provider === 'groq') {
           if (!groqClient) continue;
           if (groqRunner.isInCooldown()) {
@@ -672,6 +694,9 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
             });
             continue;
           }
+
+          const attemptTimeoutMs = computeAttemptTimeout(i);
+          if (attemptTimeoutMs <= 0) break;
 
           modGroqTimestamps.push(now());
           const pStart = now();
@@ -690,10 +715,10 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
                   ...(isReasoningModel ? { reasoning_effort: 'low' as const } : {}),
                   ...(req.jsonMode ? { response_format: { type: 'json_object' } } : {}),
                 },
-                { signal, timeout: perProviderTimeoutMs },
+                { signal, timeout: attemptTimeoutMs },
               );
               return (completion.choices[0]?.message?.content ?? '').trim();
-            }, perProviderTimeoutMs, 'groq-moderation');
+            }, attemptTimeoutMs, 'groq-moderation');
 
             const elapsed = Math.max(0, now() - pStart);
             if (!text) {
@@ -770,6 +795,9 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
             continue;
           }
 
+          const attemptTimeoutMs = computeAttemptTimeout(i);
+          if (attemptTimeoutMs <= 0) break;
+
           const pStart = now();
           try {
             const text = await withTimeout(async (signal) => {
@@ -792,7 +820,7 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
                 },
               });
               return (response.text ?? '').trim();
-            }, perProviderTimeoutMs, 'gemini-moderation');
+            }, attemptTimeoutMs, 'gemini-moderation');
 
             const elapsed = Math.max(0, now() - pStart);
             if (!text) {
@@ -947,8 +975,9 @@ export function createLlmClient(options: CreateLlmClientOptions = {}): LlmClient
     async completeModerationDetailed(
       req: LlmTextRequest,
       perProviderTimeoutMs: number,
+      totalBudgetMs?: number,
     ): Promise<LlmModerationOutcome> {
-      return completeModerationWithDetails(req, perProviderTimeoutMs);
+      return completeModerationWithDetails(req, perProviderTimeoutMs, totalBudgetMs);
     },
     async complete(req: LlmTextRequest): Promise<LlmTextResponse | null> {
       const timeoutMs = req.timeoutMs ?? config.ai.timeoutMs;

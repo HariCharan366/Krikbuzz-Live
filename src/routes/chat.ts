@@ -5,6 +5,7 @@ import { moderateChatMessage } from '../ai/moderation.js';
 import { getPool } from '../db/pool.js';
 import { logger } from '../lib/logger.js';
 import { requireAuth } from '../middleware/auth.js';
+import { defaultMetrics } from '../lib/metrics.js';
 import { AppError } from '../middleware/error.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import { parseMatchIdParam } from '../middleware/validate.js';
@@ -95,6 +96,7 @@ export function createChatRouter(options?: {
     requireAuth,
     rateLimiter.middleware,
     async (req, res) => {
+      const postStartedAt = Date.now();
       const matchId = parseMatchIdParam(String(req.params.id));
       const body = chatBodySchema.parse(req.body);
 
@@ -104,7 +106,8 @@ export function createChatRouter(options?: {
         throw new AppError(404, `Match "${matchId}" not found`);
       }
 
-      const mod = await moderateChatMessage(body.text, llm);
+      const modBudgetMs = Math.min(2_200, Math.max(500, 2_400 - (Date.now() - postStartedAt)));
+      const mod = await moderateChatMessage(body.text, llm, { maxTotalWaitMs: modBudgetMs });
       if (mod.blocked) {
         logger.warn('chat', 'Chat message rejected by moderation', {
           matchId,
@@ -116,32 +119,16 @@ export function createChatRouter(options?: {
         throw new AppError(422, 'Message blocked by moderation policy');
       }
       if (mod.unavailable) {
-        const stats = llm.getProviderStats?.();
-        const configuredProviders = [stats?.groq, stats?.gemini].filter(
-          (p): p is NonNullable<typeof p> => Boolean(p && p.configured),
-        );
-        const allConfiguredCoolingDown =
-          configuredProviders.length > 0 &&
-          configuredProviders.every((p) => p.cooldownRemainingMs > 5_000);
-        const retryAfterSec = allConfiguredCoolingDown
-          ? Math.min(
-              60,
-              Math.max(
-                5,
-                Math.ceil(Math.min(...configuredProviders.map((p) => p.cooldownRemainingMs)) / 1000),
-              ),
-            )
-          : 5;
-
-        res.setHeader('Retry-After', String(retryAfterSec));
-        logger.warn('chat', 'Chat moderation temporarily unavailable', {
+        defaultMetrics.recordModerationFallbackAccepted(mod.reason);
+        logger.warn('chat', 'Chat message accepted without AI verification (all providers unavailable or in cooldown)', {
           matchId,
-          status: 503,
-          retryAfterSec,
+          status: 201,
+          unverified: true,
+          source: 'unavailable_failopen',
+          reason: mod.reason ?? 'ai_moderation_unavailable',
           latencyMs: mod.latencyMs ?? 0,
           attempts: mod.attempts ?? [],
         });
-        throw new AppError(503, 'Chat moderation temporarily unavailable; please retry shortly');
       }
 
       const inserted = await pool.query<DbChatRow>(
@@ -157,13 +144,16 @@ export function createChatRouter(options?: {
         message,
       });
 
-      logger.info('chat', 'Chat message accepted', {
-        matchId,
-        status: 201,
-        source: mod.source,
-        provider: mod.provider ?? null,
-        latencyMs: mod.latencyMs ?? 0,
-      });
+      if (!mod.unavailable) {
+        logger.info('chat', 'Chat message accepted', {
+          matchId,
+          status: 201,
+          unverified: false,
+          source: mod.source,
+          provider: mod.provider ?? null,
+          latencyMs: mod.latencyMs ?? 0,
+        });
+      }
 
       res.status(201).json({ message });
     },

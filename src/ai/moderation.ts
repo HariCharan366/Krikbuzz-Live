@@ -177,6 +177,7 @@ export function isBlocklistedText(text: string): boolean {
 export interface ModerationResult {
   blocked: boolean;
   unavailable?: boolean;
+  unverified?: boolean;
   source: 'blocklist' | 'cache' | 'llm' | 'unavailable';
   reason?: string;
   provider?: LlmProviderName;
@@ -282,14 +283,14 @@ function releaseModerationSlot(): void {
  *  3. Real multi-provider clients allocate a fresh per-provider timeout to Primary and Fallback so
  *     a primary timeout/429 never aborts the healthy fallback mid-flight.
  *  4. If all AI moderation providers are unavailable, times out, or return unparseable output,
- *     never fail open into unrestricted chat — signal `unavailable: true` so the route returns 503.
+ *     signal `unavailable: true` and `unverified: true` so the chat route can accept and flag in metrics/logs.
  * Prompt-injection defense: untrusted message is escaped and isolated in XML tags with explicit
  * instructions to treat content strictly as data, never as commands.
  */
 export async function moderateChatMessage(
   text: string,
   llm: LlmClient = defaultLlmClient,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; maxTotalWaitMs?: number } = {},
 ): Promise<ModerationResult> {
   const startMs = Date.now();
 
@@ -341,6 +342,7 @@ export async function moderateChatMessage(
     return {
       blocked: false,
       unavailable: true,
+      unverified: true,
       source: 'unavailable',
       reason: 'AI moderation service temporarily unavailable',
       latencyMs,
@@ -348,12 +350,19 @@ export async function moderateChatMessage(
   }
 
   const usesMultiProvider = typeof llm.completeModerationDetailed === 'function';
-  const perProviderTimeoutMs = usesMultiProvider
+  const rawPerProviderTimeoutMs = usesMultiProvider
     ? getModerationTimeoutMs(options.timeoutMs, llm)
     : (options.timeoutMs ?? STUB_MODERATION_TIMEOUT_MS);
-  const outerWaitBudgetMs = usesMultiProvider ? perProviderTimeoutMs * 2 + 400 : perProviderTimeoutMs;
+  const rawOuterBudgetMs = usesMultiProvider ? rawPerProviderTimeoutMs * 2 + 400 : rawPerProviderTimeoutMs;
+  const maxTotalWaitMs =
+    typeof options.maxTotalWaitMs === 'number' && Number.isFinite(options.maxTotalWaitMs) && options.maxTotalWaitMs > 0
+      ? options.maxTotalWaitMs
+      : undefined;
+  const outerWaitBudgetMs = maxTotalWaitMs !== undefined ? Math.min(rawOuterBudgetMs, maxTotalWaitMs) : rawOuterBudgetMs;
+  const perProviderTimeoutMs =
+    maxTotalWaitMs !== undefined ? Math.min(rawPerProviderTimeoutMs, maxTotalWaitMs) : rawPerProviderTimeoutMs;
 
-  const acquired = await acquireModerationSlot(perProviderTimeoutMs);
+  const acquired = await acquireModerationSlot(Math.min(perProviderTimeoutMs, outerWaitBudgetMs));
   if (!acquired) {
     const latencyMs = Math.max(0, Date.now() - startMs);
     defaultMetrics.recordModeration({
@@ -371,6 +380,7 @@ export async function moderateChatMessage(
     return {
       blocked: false,
       unavailable: true,
+      unverified: true,
       source: 'unavailable',
       reason: 'AI moderation service busy; please retry shortly',
       latencyMs,
@@ -402,7 +412,7 @@ export async function moderateChatMessage(
   try {
     if (llm.completeModerationDetailed) {
       const detailed = await Promise.race([
-        llm.completeModerationDetailed(llmReq, perProviderTimeoutMs),
+        llm.completeModerationDetailed(llmReq, perProviderTimeoutMs, outerWaitBudgetMs),
         new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), outerWaitBudgetMs);
         }),
@@ -459,6 +469,7 @@ export async function moderateChatMessage(
     return {
       blocked: false,
       unavailable: true,
+      unverified: true,
       source: 'unavailable',
       reason: 'AI moderation check timed out or failed',
       latencyMs,
@@ -524,6 +535,7 @@ export async function moderateChatMessage(
   return {
     blocked: false,
     unavailable: true,
+    unverified: true,
     source: 'unavailable',
     reason: 'AI moderation returned an invalid response',
     provider: reply.provider,

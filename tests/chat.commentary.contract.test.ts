@@ -19,6 +19,7 @@ import { seedDatabase } from '../src/db/seed.js';
 import { toBallRecord } from '../src/engine/scoring.js';
 import { getScriptById, scriptDeliveryToBallInput } from '../src/engine/scripts.js';
 import { MatchSimulator } from '../src/engine/simulator.js';
+import { defaultMetrics } from '../src/lib/metrics.js';
 import { loginRateLimiter } from '../src/middleware/rateLimit.js';
 import { chatRateLimiter } from '../src/routes/chat.js';
 import { attachWebSocketHub } from '../src/ws/hub.js';
@@ -174,16 +175,22 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
     expect(Date.now() - tAbuse).toBeLessThan(1000);
 
     // 2. Arrival limiter already counted that blocked attempt (1/5); 4 more sequential requests
-    // finish inside 10s despite 4s slow LLM timeout cap, failing closed with 503 Retry-After (not 201!),
+    // finish inside < 3s each despite 5s hanging LLM, accepting unverified with 201 and flagging metrics,
     // then 6th sequential attempt returns 429!
+    defaultMetrics.reset();
     for (let i = 2; i <= 5; i += 1) {
+      const tPost = Date.now();
       const outageRes = await request(slowApp)
         .post('/api/matches/demo/chat')
         .set('Authorization', `Bearer ${fanToken}`)
         .send({ text: `Sequential slow-mod shot #${i}` });
-      expect(outageRes.status).toBe(503);
-      expect(outageRes.headers['retry-after']).toBe('5');
+      expect(outageRes.status).toBe(201);
+      expect(Date.now() - tPost).toBeLessThan(3_000);
     }
+
+    const metricsSnapshot = defaultMetrics.getModerationStats();
+    expect(metricsSnapshot.unverifiedAccepted).toBe(4);
+    expect(metricsSnapshot.unavailable).toBe(4);
 
     const sixth = await request(slowApp)
       .post('/api/matches/demo/chat')
@@ -191,7 +198,7 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
       .send({ text: '6th sequential message within 10s' });
     expect(sixth.status).toBe(429);
 
-    // 3. When moderation LLM is completely unconfigured, blocklist still returns 422 while non-blocklist returns 503 (never 201)
+    // 3. When moderation LLM is completely unconfigured, blocklist still returns 422 while clean text returns 201 flagged in metrics
     const noLlmApp = createApp({
       simulator,
       wsHub: hub,
@@ -199,17 +206,21 @@ describe('Phase 5 Postgres contract tests (chat 422/429, ask, 25-ball commentary
     });
     chatRateLimiter.reset();
     clearModerationCache();
+    defaultMetrics.reset();
+    const tBlock = Date.now();
     const uncfgAbuse = await request(noLlmApp)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'madarchod bowler' });
     expect(uncfgAbuse.status).toBe(422);
+    expect(Date.now() - tBlock).toBeLessThan(500);
 
     const uncfgClean = await request(noLlmApp)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
-      .send({ text: 'Potential subtle attack without AI' });
-    expect(uncfgClean.status).toBe(503);
+      .send({ text: 'Great cover drive during AI downtime' });
+    expect(uncfgClean.status).toBe(201);
+    expect(defaultMetrics.getModerationStats().unverifiedAccepted).toBe(1);
   }, 25_000);
 
   it('answers /ask grounded from DB scoreboard and caches 25-ball commentary batches across loops', async () => {

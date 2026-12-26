@@ -5,8 +5,8 @@ import { computeInningsSummaryFacts, generateInningsSummary } from './ai/summary
 import { createApp } from './app.js';
 import { config } from './config.js';
 import { runMigrations } from './db/migrate.js';
-import { closePool, getPool, withDbRetry } from './db/pool.js';
-import { seedDatabase } from './db/seed.js';
+import { closePool, withDbRetry } from './db/pool.js';
+import { ensureFirstBootSeed } from './db/seed.js';
 import { defaultSimulator } from './engine/simulator.js';
 import { logger } from './lib/logger.js';
 import { createLoadShedder } from './middleware/loadShed.js';
@@ -22,17 +22,9 @@ async function ensureBootstrapped(): Promise<void> {
     await runMigrations();
 
     // Render Free Tier has no interactive shell; seed idempotently if empty on first boot
-    const pool = getPool();
-    const res = await pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
-    if (Number(res.rows[0]?.count ?? '0') === 0) {
-      await seedDatabase();
+    const seeded = await ensureFirstBootSeed();
+    if (seeded) {
       logger.info('boot', 'Seeded initial admin, fan, and demo match');
-    } else {
-      await pool.query(
-        `INSERT INTO matches (id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq)
-         VALUES ('demo', 'Mumbai Mavericks vs Chennai Chargers', 'Mumbai Mavericks', 'Chennai Chargers', 'live', 1, 'script-01', 0)
-         ON CONFLICT (id) DO NOTHING`,
-      );
     }
   });
 

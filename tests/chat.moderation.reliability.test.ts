@@ -206,7 +206,7 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
     expect(groqCalls).toBe(4); // Groq quota untouched by batch failure!
   });
 
-  it('3: returns HTTP 503 with Retry-After when both providers are rate-limited/down and NEVER accepts unmoderated chat', async () => {
+  it('3: accepts 201 and flags metrics when both providers are rate-limited/down, keeps blocklist 422 instant, keeps slow POSTs < 3s, and 429s on 6th msg', async () => {
     const groqClient: GroqLike = {
       chat: {
         completions: {
@@ -231,22 +231,74 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'Normal cricket reaction during total outage' });
-    expect(res.status).toBe(503);
-    expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(5);
-    expect(Number(res.headers['retry-after'])).toBeLessThanOrEqual(60);
+    expect(res.status).toBe(201);
+    expect(res.body.message.text).toBe('Normal cricket reaction during total outage');
 
-    // Blocklist still rejects with 422 during full AI outage
+    const metricsAfterOutage = await request(app)
+      .get('/api/metrics')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(metricsAfterOutage.status).toBe(200);
+    expect(metricsAfterOutage.body.moderationStats.unverifiedAccepted).toBe(1);
+    expect(metricsAfterOutage.body.moderationStats.unavailable).toBe(1);
+
+    // Blocklist still rejects instantaneously with 422 during full AI outage
+    const blockStart = Date.now();
     const abusiveRes = await request(app)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'What a chutiya over' });
     expect(abusiveRes.status).toBe(422);
+    expect(Date.now() - blockStart).toBeLessThan(500);
 
-    // Verify ZERO messages persisted in DB
-    const pool = getPool();
-    const rows = await pool.query('SELECT COUNT(*)::int AS cnt FROM chat_messages');
-    expect(rows.rows[0].cnt).toBe(0);
-  });
+    // 3 more quick messages while both providers are in cooldown -> 201 flagged, 6th rapid message -> 429
+    for (let i = 3; i <= 5; i += 1) {
+      const quickRes = await request(app)
+        .post('/api/matches/demo/chat')
+        .set('Authorization', `Bearer ${fanToken}`)
+        .send({ text: `Rapid outage cheer #${i}` });
+      expect(quickRes.status).toBe(201);
+    }
+    const sixthRes = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Sixth message within 10s under cooldown' });
+    expect(sixthRes.status).toBe(429);
+
+    // Verify slow dual hanging providers (5s delay each) STILL finish whole POST in < 3s with 201 flagged
+    chatRateLimiter.reset();
+    defaultMetrics.reset();
+    const slowBothLlm = createLlmClient({
+      moderationTimeoutMs: 4_000,
+      groqClient: {
+        chat: {
+          completions: {
+            create: () =>
+              new Promise((resolve) =>
+                setTimeout(() => resolve({ choices: [{ message: { content: '{"blocked":false}' } }] }), 5_000),
+              ),
+          },
+        },
+      },
+      geminiClient: {
+        models: {
+          generateContent: () =>
+            new Promise((resolve) =>
+              setTimeout(() => resolve({ text: '{"blocked":false}' }), 5_000),
+            ),
+        },
+      },
+    });
+    const slowApp = createApp({ llm: slowBothLlm });
+    const slowPostStart = Date.now();
+    const slowRes = await request(slowApp)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Clean message during dual provider hang' });
+    const slowElapsed = Date.now() - slowPostStart;
+    expect(slowRes.status).toBe(201);
+    expect(slowElapsed).toBeLessThan(3_000);
+    expect(defaultMetrics.getModerationStats().unverifiedAccepted).toBe(1);
+  }, 15_000);
 
   it('4: allocates fresh MODERATION_TIMEOUT_MS to fallback when primary times out AND cancels socket via AbortSignal', async () => {
     let observedGroqSignal: AbortSignal | undefined;
@@ -672,14 +724,14 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
       .send({ text: 'Nice yorker!' });
     expect(arrayWrapRes.status).toBe(201);
 
-    // Case C: Groq in 900s RPD cooldown, Gemini NOT in cooldown but returns invalid schema (missing blocked) ->
-    // MUST still fail closed (503) AND Retry-After must be 5s (NOT 60s from Groq)!
+    // Case C: Groq in 900s RPD cooldown, Gemini returns invalid schema (missing blocked) ->
+    // accepts unverified 201 and flags metrics cleanly!
     geminiMode = 'missing_blocked';
     const badSchemaRes = await request(app)
       .post('/api/matches/demo/chat')
       .set('Authorization', `Bearer ${fanToken}`)
       .send({ text: 'Great bowling spell!' });
-    expect(badSchemaRes.status).toBe(503);
-    expect(badSchemaRes.headers['retry-after']).toBe('5');
+    expect(badSchemaRes.status).toBe(201);
+    expect(defaultMetrics.getModerationStats().unverifiedAccepted).toBeGreaterThanOrEqual(1);
   });
 });

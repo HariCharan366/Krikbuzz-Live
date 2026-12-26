@@ -24,6 +24,9 @@ export interface ModerationStatsSnapshot {
   blockedAi: number;
   cacheHits: number;
   unavailable: number;
+  unverifiedAccepted: number;
+  lastUnverifiedAt: string | null;
+  lastUnverifiedReason: string | null;
   fallbackTriggered: number;
   fallbackSuccesses: number;
   lastUnavailableReason: string | null;
@@ -101,6 +104,9 @@ export class RuntimeMetrics {
   private modBlockedAi = 0;
   private modCacheHits = 0;
   private modUnavailable = 0;
+  private modUnverifiedAccepted = 0;
+  private modLastUnverifiedAt: string | null = null;
+  private modLastUnverifiedReason: string | null = null;
   private modFallbackTriggered = 0;
   private modFallbackSuccesses = 0;
   private modLastUnavailableReason: string | null = null;
@@ -152,6 +158,12 @@ export class RuntimeMetrics {
     if (entry.fallbackSucceeded) this.modFallbackSuccesses += 1;
   }
 
+  recordModerationFallbackAccepted(reason?: string): void {
+    this.modUnverifiedAccepted += 1;
+    this.modLastUnverifiedAt = new Date().toISOString();
+    this.modLastUnverifiedReason = reason ?? 'ai_moderation_unavailable';
+  }
+
   incrementShedCount(): void {
     this.shedCount += 1;
   }
@@ -171,6 +183,9 @@ export class RuntimeMetrics {
     this.modBlockedAi = 0;
     this.modCacheHits = 0;
     this.modUnavailable = 0;
+    this.modUnverifiedAccepted = 0;
+    this.modLastUnverifiedAt = null;
+    this.modLastUnverifiedReason = null;
     this.modFallbackTriggered = 0;
     this.modFallbackSuccesses = 0;
     this.modLastUnavailableReason = null;
@@ -202,6 +217,9 @@ export class RuntimeMetrics {
       blockedAi: this.modBlockedAi,
       cacheHits: this.modCacheHits,
       unavailable: this.modUnavailable,
+      unverifiedAccepted: this.modUnverifiedAccepted,
+      lastUnverifiedAt: this.modLastUnverifiedAt,
+      lastUnverifiedReason: this.modLastUnverifiedReason,
       fallbackTriggered: this.modFallbackTriggered,
       fallbackSuccesses: this.modFallbackSuccesses,
       lastUnavailableReason: this.modLastUnavailableReason,

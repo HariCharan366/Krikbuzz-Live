@@ -51,6 +51,25 @@ export async function seedDatabase(): Promise<void> {
   );
 }
 
+/**
+ * First-boot seed used on server startup: creates fan@krikbuzz.live and admin@krikbuzz.live
+ * from environment variables when the users table is empty, and ensures demo match exists.
+ */
+export async function ensureFirstBootSeed(): Promise<boolean> {
+  const pool = getPool();
+  const res = await pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
+  if (Number(res.rows[0]?.count ?? '0') === 0) {
+    await seedDatabase();
+    return true;
+  }
+  await pool.query(
+    `INSERT INTO matches (id, title, team_a, team_b, status, current_cycle, current_script_id, last_seq)
+     VALUES ('demo', 'Mumbai Mavericks vs Chennai Chargers', 'Mumbai Mavericks', 'Chennai Chargers', 'live', 1, 'script-01', 0)
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  return false;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   seedDatabase()
     .then(async () => {
