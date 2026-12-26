@@ -195,20 +195,41 @@ export async function generateInningsSummary(
   facts: InningsSummaryFacts,
   llm?: LlmClient,
 ): Promise<InningsSummary> {
-  const cacheKey = `${matchId}:${cycle}:${facts.innings}:${facts.runs}:${facts.wickets}:${facts.overs}`;
+  // Key cache by statistical innings signature (not cycle) so repeating 20-script loops do not
+  // burn hundreds of daily LLM calls on identical completed innings.
+  const cacheKey = [
+    matchId,
+    facts.innings,
+    facts.battingTeam,
+    facts.runs,
+    facts.wickets,
+    facts.overs,
+    facts.topScorer?.name ?? '',
+    facts.topScorer?.runs ?? 0,
+    facts.bestBowler?.name ?? '',
+    facts.bestBowler?.wickets ?? 0,
+  ].join(':');
   const cached = summaryCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    return { ...cached, cycle };
+  }
 
   const template = buildTemplateInningsSummary(matchId, cycle, facts);
 
-  if (!llm || !llm.isConfigured('interactive')) {
+  const summaryRole = llm?.isConfigured('batch')
+    ? ('batch' as const)
+    : llm?.isConfigured('interactive')
+      ? ('interactive' as const)
+      : null;
+
+  if (!llm || !summaryRole) {
     setCachedSummary(cacheKey, template);
     return template;
   }
 
   try {
     const res = await llm.complete({
-      role: 'interactive',
+      role: summaryRole,
       jsonMode: true,
       maxTokens: 1024,
       temperature: 0.2,

@@ -109,9 +109,10 @@ describe('G2 Innings Summary (unit + grounding + contract)', () => {
 
     const groundedLlm: LlmClient = {
       isConfigured: () => true,
-      async complete() {
+      async complete(req) {
+        expect(req.role).toBe('batch');
         return {
-          provider: 'groq',
+          provider: 'gemini',
           text: JSON.stringify({
             highlights: [
               `${facts.battingTeam} posted ${facts.runs}/${facts.wickets} in ${facts.overs} overs.`,
@@ -123,9 +124,25 @@ describe('G2 Innings Summary (unit + grounding + contract)', () => {
       },
     };
 
-    const summary = await generateInningsSummary('demo', 1, facts, groundedLlm);
-    expect(summary.source).toBe('llm');
-    expect(summary.highlights).toHaveLength(3);
+    let calls = 0;
+    const countingLlm: LlmClient = {
+      isConfigured: groundedLlm.isConfigured,
+      async complete(req) {
+        calls += 1;
+        return groundedLlm.complete(req);
+      },
+    };
+
+    const summaryCycle1 = await generateInningsSummary('demo', 1, facts, countingLlm);
+    expect(summaryCycle1.source).toBe('llm');
+    expect(summaryCycle1.highlights).toHaveLength(3);
+    expect(summaryCycle1.cycle).toBe(1);
+
+    // Repeating deterministic innings on cycle 2 must reuse cached summary without burning extra LLM quota
+    const summaryCycle2 = await generateInningsSummary('demo', 2, facts, countingLlm);
+    expect(summaryCycle2.source).toBe('llm');
+    expect(summaryCycle2.cycle).toBe(2);
+    expect(calls).toBe(1);
   });
 
   it('rejects hallucinated numbers in LLM summary and falls back to template highlights', async () => {

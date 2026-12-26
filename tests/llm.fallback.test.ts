@@ -32,8 +32,11 @@ describe('LLM provider failover, quota cooldowns, timeouts, and error redaction'
 
     const geminiClient: GeminiLike = {
       models: {
-        generateContent: async () => {
+        generateContent: async ({ contents }) => {
           geminiCalls += 1;
+          if (contents === 'hello') {
+            return { text: '{"blocked":false,"reason":"clean"}' };
+          }
           return { text: '{"query":"get_score"}' };
         },
       },

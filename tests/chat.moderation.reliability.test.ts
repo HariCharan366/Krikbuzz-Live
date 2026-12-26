@@ -627,4 +627,59 @@ describe('Chat Moderation Production Reliability & Provider Fallback', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('11: accepts Gemini nullable reason & array-wrapped schema cleanly, passes responseJsonSchema, and keeps Retry-After at 5s unless ALL configured providers are in cooldown', async () => {
+    let geminiMode: 'null_reason' | 'array_wrap' | 'missing_blocked' = 'null_reason';
+    const llm = createLlmClient({
+      groqClient: {
+        chat: {
+          completions: {
+            create: async () => {
+              throw Object.assign(new Error('429 RPD limit reached.'), { status: 429 });
+            },
+          },
+        },
+      },
+      geminiClient: {
+        models: {
+          generateContent: async ({ config: genConfig }) => {
+            expect(genConfig?.responseJsonSchema).toBeDefined();
+            if (geminiMode === 'null_reason') {
+              return { text: '{"blocked":false,"reason":null}' };
+            }
+            if (geminiMode === 'array_wrap') {
+              return { text: '[{"blocked":false,"reason":"benign"}]' };
+            }
+            return { text: '{"reason":"missing_blocked"}' };
+          },
+        },
+      },
+    });
+    const app = createApp({ llm });
+
+    // Case A: Groq 429 RPD -> Gemini returns {"blocked":false,"reason":null} -> 201 Accepted!
+    const nullReasonRes = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Hi guys!' });
+    expect(nullReasonRes.status).toBe(201);
+
+    // Case B: Gemini returns [{"blocked":false,"reason":"benign"}] -> 201 Accepted!
+    geminiMode = 'array_wrap';
+    const arrayWrapRes = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Nice yorker!' });
+    expect(arrayWrapRes.status).toBe(201);
+
+    // Case C: Groq in 900s RPD cooldown, Gemini NOT in cooldown but returns invalid schema (missing blocked) ->
+    // MUST still fail closed (503) AND Retry-After must be 5s (NOT 60s from Groq)!
+    geminiMode = 'missing_blocked';
+    const badSchemaRes = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({ text: 'Great bowling spell!' });
+    expect(badSchemaRes.status).toBe(503);
+    expect(badSchemaRes.headers['retry-after']).toBe('5');
+  });
 });
