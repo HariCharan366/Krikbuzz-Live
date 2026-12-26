@@ -342,7 +342,7 @@ describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
     await pool.query(`DELETE FROM balls WHERE match_id = 'demo' AND seq IN (2, 3)`);
 
     const app = createApp(simulator);
-    const httpRes = await new Promise<{ statusCode: number; body: { balls: Array<{ seq: number }>; replayGap: { requestedSince: number; expectedNextSeq: number; firstAvailableSeq: number | null; missingCount: number } | null } }>((resolve, reject) => {
+    const httpRes = await new Promise<{ statusCode: number; body: { balls: Array<{ seq: number }>; replay_gap?: { requestedSince: number; expectedNextSeq: number; firstAvailableSeq: number | null; missingCount: number } | null } }>((resolve, reject) => {
       http
         .get(`http://127.0.0.1:${port}/api/matches/demo/balls?since=1`, (res) => {
           let raw = '';
@@ -353,7 +353,7 @@ describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
     });
     expect(httpRes.statusCode).toBe(200);
     expect(httpRes.body.balls.map((b) => b.seq)).toEqual([4]);
-    expect(httpRes.body.replayGap).toMatchObject({
+    expect(httpRes.body.replay_gap).toMatchObject({
       requestedSince: 1,
       expectedNextSeq: 2,
       firstAvailableSeq: 4,
@@ -514,5 +514,194 @@ describe('Phase 3 WebSocket replay, buffer dedupe, and reconnect tests', () => {
     await new Promise<void>((resolve) => restartedServer.close(() => resolve()));
 
     expect(recoveredSeqs).toEqual([5, 6]);
+  });
+
+  it('replays 10,000 balls via chunked drain without triggering the 128 KB live cap, while evicting slow live consumers', async () => {
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO balls (
+         match_id, seq, cycle, innings, over_num, delivery_in_over,
+         runs_off_bat, extras_type, extras_runs, is_wicket, wicket_kind, dismissed_batter,
+         striker, non_striker, bowler, script_id, ball_key, commentary
+       )
+       SELECT
+         'demo',
+         g,
+         1 + ((g - 1) / 240),
+         1,
+         1 + (((g - 1) / 6) % 20),
+         1 + ((g - 1) % 6),
+         g % 4,
+         'none',
+         0,
+         false,
+         null,
+         null,
+         'R. Sharma',
+         'S. Gill',
+         'P. Cummins',
+         'script-01',
+         '1:' || (1 + (((g - 1) / 6) % 20)) || ':' || (1 + ((g - 1) % 6)) || ':' || g,
+         'Crisp stroke through the covers for steady singles and boundaries.'
+       FROM generate_series(1, 10000) AS g`,
+    );
+    await pool.query(
+      `UPDATE matches SET last_seq = 10000, current_cycle = 42 WHERE id = 'demo'`,
+    );
+
+    const replaySeqs: number[] = [];
+    let closedEarly = false;
+    const wsReplay = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`);
+
+    await new Promise<void>((resolve, reject) => {
+      const deadline = setTimeout(
+        () => reject(new Error(`10k replay timed out (received ${replaySeqs.length}/10000)`)),
+        25_000,
+      );
+      wsReplay.on('message', (raw) => {
+        const msg = JSON.parse(String(raw)) as BallFrame;
+        if (msg.type === 'ball') {
+          replaySeqs.push(msg.seq);
+          if (msg.seq === 10_000) {
+            clearTimeout(deadline);
+            resolve();
+          }
+        }
+      });
+      wsReplay.on('close', () => {
+        if (replaySeqs.length < 10_000) {
+          closedEarly = true;
+          clearTimeout(deadline);
+          reject(new Error(`WS closed early during 10k replay after ${replaySeqs.length} balls`));
+        }
+      });
+      wsReplay.on('error', (err) => {
+        clearTimeout(deadline);
+        reject(err);
+      });
+    });
+
+    wsReplay.close();
+    expect(closedEarly).toBe(false);
+    expect(replaySeqs).toHaveLength(10_000);
+    expect(replaySeqs[0]).toBe(1);
+    expect(replaySeqs[replaySeqs.length - 1]).toBe(10_000);
+    for (let i = 1; i < replaySeqs.length; i += 1) {
+      expect(replaySeqs[i]).toBe(replaySeqs[i - 1] + 1);
+    }
+
+    // Slow-consumer 128 KB cap applies strictly to LIVE frames after replay finishes
+    const liveServer = http.createServer(createApp(simulator));
+    const liveHub = attachWebSocketHub(liveServer, {
+      heartbeatIntervalMs: 60_000,
+      maxBufferedBytes: 128 * 1024,
+      replayChunkSize: 100,
+    });
+    await new Promise<void>((resolve) => liveServer.listen(0, '127.0.0.1', resolve));
+    const livePort = (liveServer.address() as { port: number }).port;
+
+    const slowWs = new WebSocket(`ws://127.0.0.1:${livePort}/ws?matchId=demo&since=9999`);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('slowWs connect timeout')), 5000);
+      slowWs.on('message', (raw) => {
+        const msg = JSON.parse(String(raw)) as BallFrame;
+        if (msg.type === 'ball' && msg.seq === 10_000) {
+          clearTimeout(t);
+          resolve();
+        }
+      });
+      slowWs.on('error', reject);
+    });
+
+    // Wait a tick so replay is guaranteed finished & live mode is active, then pause reads and burst >128 KB synchronously
+    await new Promise((r) => setTimeout(r, 50));
+    const clientSock = (slowWs as unknown as { _socket?: { pause: () => void; resume: () => void } })._socket;
+    clientSock?.pause();
+
+    const closedPromise = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 5000);
+      slowWs.once('close', () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+
+    const bigPadding = 'x'.repeat(256 * 1024);
+    for (let i = 0; i < 64 && liveHub.getClientCount('demo') > 0; i += 1) {
+      liveHub.broadcastToMatch('demo', { type: 'chat', message: { id: i, text: bigPadding } });
+    }
+
+    // Server must have already dropped slow live consumer once live bufferedAmount exceeded 128 KB
+    expect(liveHub.getClientCount('demo')).toBe(0);
+    // Unpause client socket so TCP FIN/RST propagates and emits client 'close'
+    clientSock?.resume();
+    const evicted = await closedPromise;
+    expect(evicted).toBe(true);
+
+    await liveHub.close();
+    await new Promise<void>((resolve) => liveServer.close(() => resolve()));
+  }, 35_000);
+
+  it('signals replay_gap cleanly on a 12-ball gap for both GET /balls?since=0 and /ws?since=0', async () => {
+    await simulator.stepMatch('demo', 20, 'step'); // seq 1..20
+    const pool = getPool();
+    await pool.query(`DELETE FROM balls WHERE match_id = 'demo' AND seq <= 12`);
+
+    const httpRes = await new Promise<{
+      statusCode: number;
+      body: {
+        balls: Array<{ seq: number }>;
+        replay_gap?: {
+          requestedSince: number;
+          expectedNextSeq: number;
+          firstAvailableSeq: number | null;
+          latestSeq: number;
+          missingCount: number;
+        };
+      };
+    }>((resolve, reject) => {
+      http
+        .get(`http://127.0.0.1:${port}/api/matches/demo/balls?since=0`, (res) => {
+          let raw = '';
+          res.on('data', (c) => (raw += c));
+          res.on('end', () => resolve({ statusCode: res.statusCode ?? 0, body: JSON.parse(raw) }));
+        })
+        .on('error', reject);
+    });
+
+    expect(httpRes.statusCode).toBe(200);
+    expect(httpRes.body.balls.map((b) => b.seq)).toEqual([13, 14, 15, 16, 17, 18, 19, 20]);
+    expect(httpRes.body.replay_gap).toEqual({
+      requestedSince: 0,
+      expectedNextSeq: 1,
+      firstAvailableSeq: 13,
+      latestSeq: 20,
+      missingCount: 12,
+    });
+
+    const frames: Array<{ type: string; seq?: number; expectedSeq?: number; earliestAvailableSeq?: number }> = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`);
+    await new Promise<void>((resolve, reject) => {
+      const dead = setTimeout(() => reject(new Error('12-ball gap WS timed out')), 5000);
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(String(raw));
+        frames.push(msg);
+        if (msg.type === 'ball' && msg.seq === 20) {
+          clearTimeout(dead);
+          resolve();
+        }
+      });
+      ws.on('error', reject);
+    });
+    ws.close();
+
+    expect(
+      frames.some(
+        (f) => f.type === 'replay_gap' && f.expectedSeq === 1 && f.earliestAvailableSeq === 13,
+      ),
+    ).toBe(true);
+    expect(frames.filter((f) => f.type === 'ball').map((f) => f.seq)).toEqual([
+      13, 14, 15, 16, 17, 18, 19, 20,
+    ]);
   });
 });

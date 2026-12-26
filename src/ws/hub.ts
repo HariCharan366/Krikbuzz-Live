@@ -9,6 +9,9 @@ import type { MatchBroadcastBus } from './pubsub.js';
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_MAX_WS_BUFFERED_BYTES = 128 * 1024;
+const DEFAULT_REPLAY_CHUNK_SIZE = 100;
+const DEFAULT_REPLAY_HIGH_WATER_BYTES = 64 * 1024;
+const DEFAULT_REPLAY_DRAIN_TARGET_BYTES = 32 * 1024;
 const DEFAULT_MAX_WS_CLIENTS = 2_000;
 const MATCH_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -32,6 +35,7 @@ interface ClientEntry {
 export interface WebSocketHubOptions {
   heartbeatIntervalMs?: number;
   maxBufferedBytes?: number;
+  replayChunkSize?: number;
   maxClients?: number;
   broadcastBus?: MatchBroadcastBus;
 }
@@ -60,6 +64,7 @@ export function attachWebSocketHub(
 ): WebSocketHub {
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_WS_BUFFERED_BYTES;
+  const replayChunkSize = Math.max(1, options.replayChunkSize ?? DEFAULT_REPLAY_CHUNK_SIZE);
   const maxClients =
     options.maxClients ?? Number(process.env.MAX_WS_CLIENTS || DEFAULT_MAX_WS_CLIENTS);
   const broadcastBus = options.broadcastBus;
@@ -128,6 +133,89 @@ export function attachWebSocketHub(
     if (set.size === 0) {
       rooms.delete(entry.matchId);
     }
+  }
+
+  function sendReplayFrame(entry: ClientEntry, serialized: string): boolean {
+    const { ws } = entry;
+    if (isClosed || ws.readyState !== WebSocket.OPEN) {
+      removeEntry(entry);
+      return false;
+    }
+    ws.send(serialized);
+    return true;
+  }
+
+  async function waitForSocketDrain(
+    entry: ClientEntry,
+    drainTargetBytes: number = DEFAULT_REPLAY_DRAIN_TARGET_BYTES,
+  ): Promise<boolean> {
+    const { ws } = entry;
+    if (isClosed || ws.readyState !== WebSocket.OPEN) {
+      removeEntry(entry);
+      return false;
+    }
+
+    // Yield between chunks so event loop processes heartbeats/other clients and flushes socket writes.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (isClosed || ws.readyState !== WebSocket.OPEN) {
+      removeEntry(entry);
+      return false;
+    }
+
+    if (ws.bufferedAmount <= drainTargetBytes) {
+      return true;
+    }
+
+    const rawSocket = (
+      ws as unknown as {
+        _socket?: {
+          on?: (ev: string, fn: () => void) => void;
+          off?: (ev: string, fn: () => void) => void;
+          removeListener?: (ev: string, fn: () => void) => void;
+        };
+      }
+    )._socket;
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setInterval> | undefined;
+
+      const cleanup = () => {
+        if (timer) clearInterval(timer);
+        ws.off('close', onCloseOrError);
+        ws.off('error', onCloseOrError);
+        if (rawSocket) {
+          if (typeof rawSocket.off === 'function') rawSocket.off('drain', onDrain);
+          else if (typeof rawSocket.removeListener === 'function') rawSocket.removeListener('drain', onDrain);
+        }
+      };
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (!ok) removeEntry(entry);
+        resolve(ok);
+      };
+
+      const onCloseOrError = () => finish(false);
+      const onDrain = () => {
+        if (isClosed || ws.readyState !== WebSocket.OPEN) {
+          finish(false);
+          return;
+        }
+        if (ws.bufferedAmount <= drainTargetBytes) {
+          finish(true);
+        }
+      };
+
+      ws.once('close', onCloseOrError);
+      ws.once('error', onCloseOrError);
+      if (rawSocket && typeof rawSocket.on === 'function') {
+        rawSocket.on('drain', onDrain);
+      }
+      timer = setInterval(onDrain, 10);
+    });
   }
 
   function safeSend(entry: ClientEntry, serialized: string): boolean {
@@ -259,7 +347,7 @@ export function attachWebSocketHub(
         since,
         serverTime: new Date().toISOString(),
       });
-      if (!safeSend(entry, connectedPayload) || isClosed) return;
+      if (!sendReplayFrame(entry, connectedPayload) || isClosed) return;
 
       const pool = getPool();
       const matchRes = await pool.query<{ id: string; current_cycle: number; last_seq: number }>(
@@ -267,7 +355,7 @@ export function attachWebSocketHub(
         [entry.matchId],
       );
       if (matchRes.rowCount === 0) {
-        safeSend(entry, JSON.stringify({ type: 'error', error: 'Match not found' }));
+        sendReplayFrame(entry, JSON.stringify({ type: 'error', error: 'Match not found' }));
         removeEntry(entry);
         entry.ws.close(1008, 'Match not found');
         return;
@@ -305,51 +393,64 @@ export function attachWebSocketHub(
 
       if (since !== null) {
         if (ballsRes.rows.length === 0 && latestMatchSeq > since) {
-          safeSend(
-            entry,
-            JSON.stringify({
-              type: 'replay_gap',
-              matchId: entry.matchId,
-              requestedSince: since,
-              expectedSeq: since + 1,
-              earliestAvailableSeq: null,
-              latestSeq: latestMatchSeq,
-            }),
-          );
+          if (
+            !sendReplayFrame(
+              entry,
+              JSON.stringify({
+                type: 'replay_gap',
+                matchId: entry.matchId,
+                requestedSince: since,
+                expectedSeq: since + 1,
+                earliestAvailableSeq: null,
+                latestSeq: latestMatchSeq,
+              }),
+            )
+          ) {
+            return;
+          }
         } else if (ballsRes.rows.length > 0 && Number(ballsRes.rows[0].seq) > since + 1) {
-          safeSend(
-            entry,
-            JSON.stringify({
-              type: 'replay_gap',
-              matchId: entry.matchId,
-              requestedSince: since,
-              expectedSeq: since + 1,
-              earliestAvailableSeq: Number(ballsRes.rows[0].seq),
-              latestSeq: latestMatchSeq,
-            }),
-          );
+          if (
+            !sendReplayFrame(
+              entry,
+              JSON.stringify({
+                type: 'replay_gap',
+                matchId: entry.matchId,
+                requestedSince: since,
+                expectedSeq: since + 1,
+                earliestAvailableSeq: Number(ballsRes.rows[0].seq),
+                latestSeq: latestMatchSeq,
+              }),
+            )
+          ) {
+            return;
+          }
         }
       }
 
       let maxReplayedSeq = since ?? 0;
       let prevSeq = since ?? 0;
+      let chunkBallCount = 0;
       for (const row of ballsRes.rows) {
         const ball = mapBallRow(row);
         if (since !== null && prevSeq > 0 && ball.seq > prevSeq + 1 && ball.seq !== Number(ballsRes.rows[0].seq)) {
-          safeSend(
-            entry,
-            JSON.stringify({
-              type: 'replay_gap',
-              matchId: entry.matchId,
-              requestedSince: prevSeq,
-              expectedSeq: prevSeq + 1,
-              earliestAvailableSeq: ball.seq,
-              latestSeq: latestMatchSeq,
-            }),
-          );
+          if (
+            !sendReplayFrame(
+              entry,
+              JSON.stringify({
+                type: 'replay_gap',
+                matchId: entry.matchId,
+                requestedSince: prevSeq,
+                expectedSeq: prevSeq + 1,
+                earliestAvailableSeq: ball.seq,
+                latestSeq: latestMatchSeq,
+              }),
+            )
+          ) {
+            return;
+          }
         }
         prevSeq = ball.seq;
-        const sent = safeSend(
+        const sent = sendReplayFrame(
           entry,
           JSON.stringify({ type: 'ball', ...ball, sentAt: new Date().toISOString() }),
         );
@@ -358,11 +459,26 @@ export function attachWebSocketHub(
           maxReplayedSeq = ball.seq;
         }
         if (ball.commentary) {
-          safeSend(
+          const sentComm = sendReplayFrame(
             entry,
             JSON.stringify({ type: 'commentary', seq: ball.seq, commentary: ball.commentary }),
           );
+          if (!sentComm) return;
         }
+
+        chunkBallCount += 1;
+        if (chunkBallCount >= replayChunkSize || entry.ws.bufferedAmount >= DEFAULT_REPLAY_HIGH_WATER_BYTES) {
+          chunkBallCount = 0;
+          const canContinue = await waitForSocketDrain(entry, DEFAULT_REPLAY_DRAIN_TARGET_BYTES);
+          if (!canContinue) return;
+        }
+      }
+
+      // Wait for final replay chunk to flush below live buffer cap before switching to live mode.
+      const liveDrainTarget = Math.min(DEFAULT_REPLAY_DRAIN_TARGET_BYTES, Math.floor(maxBufferedBytes / 2));
+      if (entry.ws.bufferedAmount > liveDrainTarget) {
+        const readyForLive = await waitForSocketDrain(entry, liveDrainTarget);
+        if (!readyForLive) return;
       }
 
       // Synchronous buffer flush guarantees zero gaps and zero duplicates
