@@ -164,7 +164,7 @@ export const api = {
   ballsSince: (matchId: string, since: number) =>
     request<{
       balls: BallRecord[];
-      replayGap?: {
+      replay_gap?: {
         requestedSince: number;
         expectedNextSeq: number;
         firstAvailableSeq: number | null;

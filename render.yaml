@@ -48,4 +48,4 @@ services:
       - key: CORS_ORIGIN
         sync: false
       - key: DEMO_RETENTION_HOURS
-        value: "0"
+        value: "6"

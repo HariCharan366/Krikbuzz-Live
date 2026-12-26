@@ -7,8 +7,10 @@ import { runMigrations } from '../src/db/migrate.js';
 import { closePool, getPool } from '../src/db/pool.js';
 import { seedDatabase } from '../src/db/seed.js';
 import {
+  DEMO_RETENTION_HOURS,
   MatchSimulator,
   pruneDemoBallsOlderThan,
+  resolveDemoRetentionHours,
   resolveNextDeliveryIndex,
 } from '../src/engine/simulator.js';
 import { loginRateLimiter } from '../src/middleware/rateLimit.js';
@@ -114,10 +116,51 @@ describe('Phase 2 Postgres contract tests (matches, balls, simulate, advisory lo
 
     const ballsRes = await request(app).get('/api/matches/demo/balls?since=2');
     expect(ballsRes.status).toBe(200);
+    expect(Object.keys(ballsRes.body)).toEqual(['balls']);
     expect(ballsRes.body.balls.map((b: { seq: number }) => b.seq)).toEqual([3, 4]);
 
     const missingMatch = await request(app).get('/api/matches/nonexistent/balls');
     expect(missingMatch.status).toBe(404);
+  });
+
+  it('defaults DEMO_RETENTION_HOURS to 6, preserves current cycle even >24h old, and signals replay_gap extra field when since is older than retained', async () => {
+    expect(DEMO_RETENTION_HOURS).toBe(6);
+    expect(resolveDemoRetentionHours(undefined)).toBe(6);
+    expect(resolveDemoRetentionHours('')).toBe(6);
+    expect(resolveDemoRetentionHours('0')).toBe(0);
+    expect(resolveDemoRetentionHours('12')).toBe(12);
+
+    const stepped = await simulator.stepMatch('demo', 3, 'step'); // cycle 1, seq 1..3
+    expect(stepped.balls.map((b) => b.seq)).toEqual([1, 2, 3]);
+
+    const cyc2 = await simulator.stepMatch('demo', 2, 'next_cycle'); // cycle 2, seq 4..5
+    expect(cyc2.balls.every((b) => b.cycle === 2)).toBe(true);
+
+    const pool = getPool();
+    // Even if current cycle rows appear > 30h old, preserveCurrentCycle keeps them unconditionally
+    await pool.query(
+      `UPDATE balls SET created_at = NOW() - INTERVAL '30 hours' WHERE match_id = 'demo'`,
+    );
+    const pruned = await pruneDemoBallsOlderThan(6, 'demo', { preserveCurrentCycle: true });
+    expect(pruned).toBe(3);
+
+    // Since=0 and since=1 are now older than retained (first retained seq=4)
+    const sinceZeroRes = await request(app).get('/api/matches/demo/balls?since=0');
+    expect(sinceZeroRes.status).toBe(200);
+    expect(sinceZeroRes.body.balls.map((b: { seq: number }) => b.seq)).toEqual([4, 5]);
+    expect(sinceZeroRes.body.replay_gap).toMatchObject({
+      requestedSince: 0,
+      expectedNextSeq: 1,
+      firstAvailableSeq: 4,
+      latestSeq: 5,
+      missingCount: 3,
+    });
+
+    // Since=3 is exact continuation -> keeps strict {"balls":[...]} shape with no replay_gap key
+    const continuousRes = await request(app).get('/api/matches/demo/balls?since=3');
+    expect(continuousRes.status).toBe(200);
+    expect(Object.keys(continuousRes.body)).toEqual(['balls']);
+    expect(continuousRes.body.balls.map((b: { seq: number }) => b.seq)).toEqual([4, 5]);
   });
 
   it('allows only one simulator leader via dedicated advisory lock and keeps seq monotonic after 6h pruning', async () => {

@@ -150,7 +150,7 @@ paths:
           required: false
           schema: { type: integer, minimum: 0, default: 0 }
       responses:
-        '200': { description: Ascending array of balls plus nullable replayGap metadata }
+        '200': { description: Ascending array of balls (plus extra replay_gap object only when since precedes retained balls) }
         '400': { description: Invalid since query parameter }
         '404': { description: Match not found }
 

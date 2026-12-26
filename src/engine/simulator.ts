@@ -196,21 +196,29 @@ export function mapBallRow(row: DbBallRow): BallRecord {
   });
 }
 
+export function resolveDemoRetentionHours(raw: string | undefined = process.env.DEMO_RETENTION_HOURS): number {
+  if (raw === undefined || raw.trim() === '') {
+    return DEMO_RETENTION_HOURS;
+  }
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEMO_RETENTION_HOURS;
+}
+
 export async function pruneDemoBallsOlderThan(
   retentionHours: number = DEMO_RETENTION_HOURS,
   matchId: string = DEMO_MATCH_ID,
   options: { preserveCurrentCycle?: boolean } = {},
 ): Promise<number> {
+  if (!Number.isFinite(retentionHours) || retentionHours <= 0) {
+    return 0;
+  }
   const pool = getPool();
   const res = options.preserveCurrentCycle
     ? await pool.query(
         `DELETE FROM balls
          WHERE match_id = $1
-           AND (
-             (created_at < NOW() - ($2::numeric * INTERVAL '1 hour')
-              AND cycle < COALESCE((SELECT current_cycle FROM matches WHERE id = $1), 2147483647))
-             OR created_at < NOW() - INTERVAL '24 hours'
-           )`,
+           AND created_at < NOW() - ($2::numeric * INTERVAL '1 hour')
+           AND cycle < COALESCE((SELECT current_cycle FROM matches WHERE id = $1), 2147483647)`,
         [matchId, retentionHours],
       )
     : await pool.query(
@@ -529,8 +537,13 @@ export class MatchSimulator {
         });
       }, Math.max(10_000, this.lockRetryMs * 5));
 
-      const configuredRetentionHours = Number(process.env.DEMO_RETENTION_HOURS || 0);
+      const configuredRetentionHours = resolveDemoRetentionHours();
       if (configuredRetentionHours > 0) {
+        void pruneDemoBallsOlderThan(configuredRetentionHours, this.matchId, {
+          preserveCurrentCycle: true,
+        }).catch((err) => {
+          console.error('[simulator] Initial prune error:', err);
+        });
         this.pruneTimer = setInterval(() => {
           void pruneDemoBallsOlderThan(configuredRetentionHours, this.matchId, {
             preserveCurrentCycle: true,

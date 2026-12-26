@@ -30,6 +30,10 @@ const envSchema = z.object({
   MODERATION_TIMEOUT_MS: z.coerce.number().int().min(500).max(15_000).default(4_000),
   REDIS_URL: z.string().optional(),
   CORS_ORIGIN: z.string().optional(),
+  DEMO_RETENTION_HOURS: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.coerce.number().min(0).default(6),
+  ),
 });
 
 export type AppConfig = ReturnType<typeof loadConfig>;
@@ -94,6 +98,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       moderationTimeoutMs: parsed.MODERATION_TIMEOUT_MS,
     },
     redisUrl: parsed.REDIS_URL?.trim() || undefined,
+    demoRetentionHours: parsed.DEMO_RETENTION_HOURS,
     corsOrigins: (parsed.CORS_ORIGIN ?? '')
       .split(',')
       .map((s) => s.trim())

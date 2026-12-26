@@ -137,29 +137,34 @@ export function createMatchesRouter(simulator: MatchSimulator = defaultSimulator
       missingCount: number;
     } | null = null;
 
-    if (since > 0) {
-      if (balls.length > 0 && balls[0].seq > since + 1) {
-        replayGap = {
-          requestedSince: since,
-          expectedNextSeq: since + 1,
-          firstAvailableSeq: balls[0].seq,
-          latestSeq,
-          missingCount: balls[0].seq - (since + 1),
-        };
-      } else if (balls.length === 0 && latestSeq > since) {
-        replayGap = {
-          requestedSince: since,
-          expectedNextSeq: since + 1,
-          firstAvailableSeq: null,
-          latestSeq,
-          missingCount: latestSeq - since,
-        };
-      }
+    if (balls.length > 0 && balls[0].seq > since + 1) {
+      replayGap = {
+        requestedSince: since,
+        expectedNextSeq: since + 1,
+        firstAvailableSeq: balls[0].seq,
+        latestSeq,
+        missingCount: balls[0].seq - (since + 1),
+      };
+    } else if (balls.length === 0 && latestSeq > since) {
+      replayGap = {
+        requestedSince: since,
+        expectedNextSeq: since + 1,
+        firstAvailableSeq: null,
+        latestSeq,
+        missingCount: latestSeq - since,
+      };
+    }
+
+    if (replayGap) {
+      res.status(200).json({
+        balls,
+        replay_gap: replayGap,
+      });
+      return;
     }
 
     res.status(200).json({
       balls,
-      replayGap,
     });
   });
 

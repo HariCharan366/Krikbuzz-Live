@@ -291,9 +291,9 @@ export function MatchCentrePage({
                     ballsRef.current = curList;
                     setCycle(curCycle);
                     setBalls(curList);
-                    if (gapRes.replayGap) {
+                    if (gapRes.replay_gap) {
                       setReplayGapNotice(
-                        `Recovered from delivery gap (#${gapRes.replayGap.expectedNextSeq}–#${gapRes.replayGap.latestSeq}).`,
+                        `Recovered from delivery gap (#${gapRes.replay_gap.expectedNextSeq}–#${gapRes.replay_gap.latestSeq}).`,
                       );
                     }
                   })
